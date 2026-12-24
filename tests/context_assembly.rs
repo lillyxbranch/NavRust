@@ -178,9 +178,9 @@ fn context_default_include_does_not_request_source_or_references() {
 
 #[test]
 fn hover_documentation_extraction() {
-    let hover = "\n```rust\nexample_accounting::ledger::Ledger\n```\n\n```rust\npub fn apply_funding(&mut self) -> i64\n```\n\n---\n\nCharge one funding interval.\n\nSecond paragraph.\n";
+    let hover = "\n```rust\nexample_crate::widget::Widget\n```\n\n```rust\npub fn render(&mut self) -> i64\n```\n\n---\n\nRender one widget interval.\n\nSecond paragraph.\n";
     let docs = extract_hover_documentation(hover);
-    assert_eq!(docs, vec!["Charge one funding interval."]);
+    assert_eq!(docs, vec!["Render one widget interval."]);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn impact_grouping_and_headers() {
         implementation_total: 11,
         implementation_groups: vec![("src".into(), 1), ("tests".into(), 10)],
         implementation_lines: vec![
-            "crates/x/src/ports.rs:1457:16: impl Venue for NextBarVenue".into()
+            "crates/x/src/ports.rs:1457:16: impl Renderer for NextBarRenderer".into(),
         ],
         reference_total: 26,
         reference_groups: vec![("src".into(), 17), ("tests".into(), 9)],

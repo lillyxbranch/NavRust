@@ -231,18 +231,18 @@ async fn outline_config_defaults_apply_when_args_omit() {
 #[test]
 fn custom_test_globs_reclassify_paths_in_classifier() {
     let default_cases = [
-        ("crates/accounting/src/ledger/tests.rs", "tests"),
-        ("crates/backtest/tests/x.rs", "tests"),
+        ("crates/demo/src/widget/tests.rs", "tests"),
+        ("crates/sample/tests/x.rs", "tests"),
         ("tests/top_level.rs", "tests"),
         ("test/top_level.rs", "tests"),
         ("crates/a/tests.rs", "tests"),
         ("crates/a/src/test_helpers.rs", "tests"),
         ("crates/a/src/foo_test.rs", "tests"),
         ("crates/a/src/foo_tests.rs", "tests"),
-        ("crates/backtest/src/engine.rs", "src"),
+        ("crates/sample/src/engine.rs", "src"),
         ("crates/bench/tests/y.rs", "tests"),
         ("crates/bench/src/main.rs", "bench"),
-        ("crates/backtest/benches/alloc.rs", "bench"),
+        ("crates/sample/benches/alloc.rs", "bench"),
         ("examples/demo/main.rs", "other"),
         ("build.rs", "other"),
         ("src/lib.rs", "src"),
@@ -321,8 +321,8 @@ fn changed_git_repo() -> tempfile::TempDir {
     write(
         repo,
         "src/lib.rs",
-        r#"pub struct Ledger { pub total: i64 }
-impl Ledger {
+        r#"pub struct Widget { pub total: i64 }
+impl Widget {
     pub fn alpha(&mut self, n: i64) -> i64 {
         self.total += n;
         self.total
@@ -366,7 +366,7 @@ fn changes_since_maps_changed_symbol() {
             ..
         } => {
             assert_eq!(path, "src/lib.rs");
-            assert_eq!(name, "Ledger::alpha");
+            assert_eq!(name, "Widget::alpha");
             assert_eq!(kind, "METHOD");
             assert!(*start_line >= 3 && *end_line >= *start_line);
         }
@@ -375,7 +375,7 @@ fn changes_since_maps_changed_symbol() {
     let (items, groups, count) = render_changes_since_base(&entries);
     assert_eq!(count, 1);
     assert_eq!(groups[0], "src/lib.rs");
-    assert!(items[0].contains("Ledger::alpha [METHOD]"), "{:?}", items);
+    assert!(items[0].contains("Widget::alpha [METHOD]"), "{:?}", items);
     assert!(
         items[0].contains("callers: production=0 tests=0"),
         "{:?}",

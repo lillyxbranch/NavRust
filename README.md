@@ -1,92 +1,65 @@
-# navrust
+# NavRust
 
-Token-efficient semantic/structural navigation for AI agents in Rust
-codebases, measured by retrieved chars/tool calls at zero recall loss.
-Version 0.1.0.
-Apache-2.0.
+Token-efficient semantic and structural navigation for AI agents in Rust codebases. NavRust exposes
+15 read-only tools through a local daemon and a stdio MCP frontend, returning shaped, budgeted text
+instead of raw editor output.
 
-navrust does **not** reinvent rust-analyzer or AST parsing. It wraps:
+NavRust wraps existing Rust tooling rather than reimplementing it:
 
-- **racli as a pinned library dependency** (`racli = "=0.4.0"` in
-  `Cargo.toml`): the daemon holds ONE persistent typed gRPC client
-  (`racli::client::Client`, one channel reused across queries) talking to a
-  supervised `racli server` child process (binary resolved from
-  `NAVRUST_RACLI_BIN`, then `racli` on `PATH` via `which`, then the bare
-  `racli` name; cwd = workspace root). Symbol-name
-  resolution uses `racli::symbol::targets` (the same code path as the
-  `racli` CLI's position commands, including kind/glob filtering and
-  qualified-name/member handling). Hover/source formatting uses
-  `racli::definition_details` (`definition_details`, `hover_text`,
-  `numbered_source`). Location rendering uses
-  `racli::text_position` (`display_path`, `position_text`, `SourceLines`).
-- **ast-grep-outline/core/language as pinned library dependencies**
-  (`ast-grep-outline = "=0.51.4"`, `ast-grep-core = "=0.51.4"`,
-  `ast-grep-language = "=0.51.4"`, in-process; no ast-grep CLI required):
-  `outline` parses the target file in-process with the Rust language support
-  (`SupportLang::Rust`), compiles the bundled default rules once
-  (`DEFAULT_OUTLINE_RULES` filtered to Rust, via `parse_outline_rules` +
-  `CombinedExtractors::try_from_rules` with `--items all` surface), extracts
-  `model::OutlineItem`/`OutlineMember` entries, and renders navrust's
-  shaped text from the typed model. No `ast-grep` subprocess (and no
-  npm-wrapper/postinstall overhead) is used.
+- **racli library (`racli = "=0.4.0"`)**: the daemon holds one persistent typed gRPC client
+  (`racli::client::Client`, one channel reused across queries) to a supervised `racli server` child
+  (cwd = workspace root). Symbol resolution uses `racli::symbol::targets`; hover/source formatting
+  uses `racli::definition_details` (`definition_details`, `hover_text`, `numbered_source`); location
+  rendering uses `racli::text_position` (`display_path`, `position_text`, `SourceLines`).
+- **ast-grep libraries (`ast-grep-outline/core/language = "=0.51.4"`)**: `outline` parses Rust
+  in-process with `SupportLang::Rust`, compiles the bundled Rust `DEFAULT_OUTLINE_RULES` once
+  (`parse_outline_rules` + `CombinedExtractors::try_from_rules`, `--items all` surface), and renders
+  from typed `model::OutlineItem`/`OutlineMember` values. No `ast-grep` CLI is used.
+- **Daemon plus frontend**: the daemon owns the racli child, logging, caches and budget shaping.
+  `navrust mcp` and `navrust call` talk to it over a Unix socket; the MCP frontend never spawns
+  rust-analyzer directly.
 
-Readiness: every racli reply carries `BackendStatus`
-(`racli::backend_status`, metadata key `racli-backend`: `Ready` /
-`Indexing` / `Error(msg)` / `Unknown`). Before each query the daemon waits
-for ready by polling `GetVersion` until `Ready` (status transitions are
-logged to the daemon's stderr), up to the 120s query deadline; a reply that
-still arrives while `Indexing` triggers one re-wait + retry, and
-`Error(msg)` becomes `BACKEND_FAILED`. Expiry of the deadline is
-`INDEXING_TIMEOUT`.
+Every call is stateless: there is no session id, delivery history or stubbing, so repeated identical
+calls return fresh content.
 
-## Binaries / subcommands
+## Requirements
 
-One binary, `navrust`:
+- **Rust 1.87+** (`rust-version = "1.87"` in `Cargo.toml`).
+- **`protoc`** (Protobuf compiler, e.g. `protobuf-compiler`) at build time: the pinned `racli` build
+  script invokes it (on Debian/Ubuntu: `sudo apt-get install -y protobuf-compiler`).
+- **`racli` at runtime** on `PATH`, or an explicit binary via `NAVRUST_RACLI_BIN`.
+- **`git`** for `diff_context` and `changes_since`.
+- A Unix-like platform (the daemon and racli client use Unix domain sockets).
 
-| Command | What it does |
-|---|---|
-| `navrust serve [--detach \| -d]` | Long-lived daemon, started manually in the workspace root (`navrust serve --help` prints usage without starting it). `--detach`/`-d` spawns the current executable as a new-session daemon with stdin null and stdout+stderr appended to `<state_dir>/daemon.log`, writes `<state_dir>/daemon.pid`, waits up to 15s for the socket to answer a handshake, and prints root/socket/pid/log. Supervises one `racli server` child, owns logging + budget shaping. Listens on `/tmp/navrust-<first16hex(sha256(canonical_root))>.sock` (or `NAVRUST_SOCKET`). SIGTERM/SIGINT stop it cleanly (SIGTERM to racli, which shuts rust-analyzer down), remove the socket and remove the pidfile if it still contains this pid. |
-| `navrust daemon start\|stop\|status` | `start` is the same as `serve --detach`; `stop` reads the pidfile, verifies `/proc/<pid>/cmdline` looks like navrust, sends SIGTERM via rustix and waits up to 5s for exit/socket removal; `status` probes the daemon handshake and prints running/not-running with root/socket/pid/log paths (exit 0 if running, 1 if not). |
-| `navrust mcp` | Thin stdio MCP frontend implementing MCP **2026-07-28** only (stateless per-request `_meta`, `server/discover`, `tools/list`, `tools/call`; no legacy handshake). Proxies tool calls to the daemon over the unix socket; never spawns RA directly. Loads `navrust.toml` at startup (disabled tools, `[daemon] auto_start`). On a tools/call `DAEMON_DOWN` (connect failure only), starts one detached daemon if auto-start is enabled, waits for the handshake, and retries the call once; never auto-starts from `navrust call`. If the daemon is unreachable and auto-start is disabled/fails it returns a structured `DAEMON_DOWN` error naming the fix (`navrust mcp --help` prints usage without starting it). |
-| `navrust call <tool> '<json-args>'` | Debug CLI hitting the same daemon/core/log/budget path. Loads/validates `navrust.toml` at startup. |
-| `navrust gain [--since <dur>] [--format json]` | Aggregates the JSONL logs: per-tool calls, raw/returned chars, saved %, truncations, errors and latency p50/p95. Reads logs from the configured `[logging] dir` layout. Durations: `30m`, `24h`, `7d`, `1w`, combinable like `1h30m`. |
-| `navrust init [--force]` | Writes the commented default `navrust.toml` template at the resolved workspace root, prints the path and next-step hint; refuses to overwrite an existing file unless `--force`. |
+## Build and install
 
-### Start / stop
+```sh
+cargo build --release --locked
+cargo install --path . --locked
+```
 
-Run the daemon detached with its output going to a persistent log file. Either
-use the built-in detach mode:
+This installs `navrust` (version from `Cargo.toml`, currently `0.1.0`). `navrust --help` prints the
+usage summary and exits 0.
+
+## Quick start
 
 ```sh
 cd /path/to/rust-workspace
-navrust serve --detach        # or: navrust daemon start
+navrust init              # optional: write a commented navrust.toml
+navrust serve --detach   # or: navrust daemon start
 navrust daemon status
+navrust call outline '{"path":"src/lib.rs"}'
 navrust daemon stop
 ```
 
-or start it yourself in the background (the daemon's output should go to a
-file, not a short-lived pipe):
+Run in the foreground with `navrust serve`. The socket is
+`/tmp/navrust-<first16hex(sha256(canonical_root))>.sock` unless `NAVRUST_SOCKET` is set.
+SIGTERM/SIGINT shut down the racli/rust-analyzer child cleanly, remove the socket, and remove the
+pidfile only if it still contains this pid. Send foreground output to a persistent log file rather
+than a short-lived pipe such as `head`; closed-pipe write errors are ignored, but later log output
+would have nowhere to go.
 
-```sh
-cd /path/to/rust-workspace
-setsid nohup navrust serve >/tmp/navrust-serve.log 2>&1 </dev/null &
-# wait for the socket, then in another terminal:
-navrust call symbol_search '{"query":"RunConfig"}'
-```
-
-Piping the daemon's output into a short-lived consumer (for example
-`navrust serve 2>&1 | head -20`) is **not recommended**: once the consumer
-exits, the daemon's stderr pipe closes. NavRust's logging ignores closed-pipe
-write errors and keeps serving, but normal operation should send daemon output
-to a persistent log file (or run it in the foreground with Ctrl-C). Stop it
-with `navrust daemon stop`, or `kill -TERM <daemon pid>` (or Ctrl-C in the
-foreground); SIGTERM/SIGINT shut down the supervised racli/rust-analyzer child
-and remove the socket. Restart it by running `navrust serve` (or `navrust
-daemon start`) again in the same workspace root. `navrust serve --help` and
-`navrust mcp --help` print usage and exit 0 without starting anything; unknown
-arguments and other usage errors exit 2.
-
-Register the MCP frontend with your agent (OpenCode `opencode.jsonc`):
+Register the MCP frontend in an MCP client (OpenCode `opencode.jsonc` example):
 
 ```jsonc
 {
@@ -102,111 +75,53 @@ Register the MCP frontend with your agent (OpenCode `opencode.jsonc`):
 }
 ```
 
-### MCP protocol (2026-07-28 only)
+## Commands
 
-`navrust mcp` implements **only** the MCP `2026-07-28` stateless protocol
-([specification](https://modelcontextprotocol.io/specification/2026-07-28/)).
-There is no backward-compatibility or dual-era code: the legacy `initialize`
-handshake, `notifications/initialized`, `ping`, `logging/setLevel` and
-`subscriptions/listen` are not implemented and return JSON-RPC `-32601`
-(Method not found) when sent as requests. Roots, Sampling and Logging are
-not implemented.
+| Command | Behavior |
+| --- | --- |
+| `navrust serve [--detach \| -d]` | Long-lived daemon in the workspace root. `--detach`/`-d` spawns the current executable in a new session with stdin null, appends stdout+stderr to `<state_dir>/daemon.log`, writes `<state_dir>/daemon.pid`, waits up to 15s for the handshake, and prints root/socket/pid/log. `serve --help` exits 0 without starting. |
+| `navrust daemon start \| stop \| status` | `start` equals `serve --detach`. `stop` reads the pidfile, verifies `/proc/<pid>/cmdline` looks like navrust, sends SIGTERM via `rustix`, and waits up to 5s. `status` probes the handshake and prints running/not-running plus root/socket/pid/log (exit 0 running, 1 not). |
+| `navrust mcp` | Stdio MCP frontend for protocol **2026-07-28** only. Loads `navrust.toml` at startup. On `tools/call` `DAEMON_DOWN` (connect failure only), starts one detached daemon if auto-start is enabled, waits for the handshake, and retries once. `navrust call` never auto-starts. `mcp --help` exits 0 without starting. |
+| `navrust call <tool> '<json-args>'` | Debug CLI using the same daemon/core/log/budget path; loads and validates `navrust.toml` at startup. |
+| `navrust gain [--since <dur>] [--format json]` | Aggregate JSONL logs: per-tool and total calls, raw/returned chars, saved %, truncations, errors, latency p50/p95. `--since` accepts `30m`, `24h`, `7d`, `1w`, `1h30m`, etc. |
+| `navrust init [--force]` | Write the commented default `navrust.toml` at the resolved workspace root, print the path and next-step hint; refuse to overwrite unless `--force`. |
 
-**Per-request `_meta` (stateless).** Every request must carry
-`params._meta` with:
+`navrust --version` (and the hidden `version` subcommand) prints the version. Help exits 0; unknown
+arguments and other usage errors exit 2.
 
-- `io.modelcontextprotocol/protocolVersion` — required string; only
-  `"2026-07-28"` is accepted.
-- `io.modelcontextprotocol/clientCapabilities` — required JSON object
-  (`{}` is valid).
-- `io.modelcontextprotocol/clientInfo` — optional `{name, version}` (both
-  strings when present).
+`serve --detach` / `daemon start` output:
 
-Missing or malformed required fields return JSON-RPC `-32602` (Invalid
-params). An unsupported `protocolVersion` returns JSON-RPC `-32022`
-(`UnsupportedProtocolVersionError`) with
-`error.data = {"supported": ["2026-07-28"], "requested": "<client value>"}`.
-Every result includes
-`_meta["io.modelcontextprotocol/serverInfo"] = {"name": "navrust", "version": "0.1.0"}`.
-
-**Methods:**
-
-- `server/discover` — returns `DiscoverResult` with `resultType: "complete"`,
-  `supportedVersions: ["2026-07-28"]`,
-  `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`,
-  `instructions` (brief agent guidance), `ttlMs: 3600000` and
-  `cacheScope: "public"`.
-- `tools/list` — returns `resultType: "complete"`, the 15 tool definitions in
-  deterministic order minus any `[tools] disabled` entries, `ttlMs: 3600000`,
-  `cacheScope: "public"`, and `_meta.serverInfo`.
-- `tools/call` — returns `resultType: "complete"`, `content`, `isError` and
-  `_meta.serverInfo`. Unknown tools and tool execution errors are reported in
-  the result with `isError: true` (same text/JSON shape as before). Any
-  `_meta` inside `arguments` is stripped before the call reaches the daemon.
-
-Since `tools.listChanged` is `false`, no list-changed notifications are
-emitted. Notifications (messages without an `id`) never receive a response.
-JSON parse errors return `-32700`; unknown methods with an `id` return
-`-32601`. Tool calls run concurrently (blocking daemon calls execute via
-`tokio::task::spawn_blocking`) while responses are still written in request
-order. Input lines are bounded to 8 MiB (`MAX_MCP_LINE_BYTES`); an oversized
-line gets JSON-RPC `-32600` and the frontend keeps serving subsequent lines.
-
-### Environment overrides
-
-- `NAVRUST_CONFIG` — exact `navrust.toml` path; missing/invalid is an error
-  and never silently falls back to discovery/defaults.
-- `NAVRUST_SOCKET` — daemon socket path (wins over the derived hashed path).
-- `NAVRUST_ROOT` — workspace root (wins over `cargo metadata` resolution and
-  bounds config discovery).
-- `NAVRUST_RACLI_BIN` — explicit path to the `racli` binary spawned as
-  `racli server`. When unset/empty, `racli` is resolved from `PATH` (via
-  `which`) and then the bare `racli` name is used.
-- `NAVRUST_AUTO_START` — `0`/`1` override for `[daemon] auto_start` in the
-  `navrust mcp` frontend.
-- `RACLI_UNIX_SOCKET` — honoured by the racli library client when locating
-  the supervised server's socket (`racli::utils::unix_socket_path_for_dir`).
-
-Workspace root resolution: `NAVRUST_ROOT`, else the typed
-`cargo_metadata` crate (0.23.x, `MetadataCommand::no_deps().exec()` →
-`Metadata.workspace_root`), else canonical cwd on metadata error. The binary
-entry paths resolve the workspace root once and pass it as a hint to config
-discovery, so `cargo metadata` is not run twice per process. The daemon
-announces its root in a versioned NDJSON handshake
-(`{version, root}` / `{version, root, ok}`) over the unix socket; the MCP
-frontend and `call` derive the root the same way and report
-`ROOT_MISMATCH` (showing both roots) if the daemon serves a different root.
-Internal daemon↔frontend protocol: newline-delimited JSON
-(`DaemonRequest{id,tool,args}` → `DaemonResponse{id,ok,text|error}`).
+```text
+daemon started
+root: <workspace root>
+socket: <socket path>
+pid: <pid>
+log: <state_dir>/daemon.log
+```
 
 ## Configuration (`navrust.toml`)
 
-Per-project configuration lives in `navrust.toml` at the workspace root.
-It is loaded **once at startup** by `navrust serve`, `navrust mcp`,
-`navrust call` and `navrust gain`; **restart the daemon and MCP frontend after
-editing the file**. `navrust init [--force]` writes the commented template at
-the resolved workspace root (refuses to overwrite unless `--force`) and prints
-the path plus next-step hint.
+`navrust.toml` at the workspace root is loaded **once at startup** by `navrust serve`, `navrust
+mcp`, `navrust call` and `navrust gain`; restart the daemon and MCP frontend after editing. `navrust
+init [--force]` writes the commented template.
 
 ### Discovery and precedence
 
-1. `NAVRUST_CONFIG` — exact path. If set but missing, unreadable or invalid,
-   startup fails with an error (never silently falls back).
-2. Otherwise walk from the current directory upward, stopping at and
-   including the Cargo workspace root (or `NAVRUST_ROOT` when set), and use the
-   first `navrust.toml` found. If no Cargo workspace resolves, walk from the
-   current directory upward to the filesystem root.
+1. `NAVRUST_CONFIG` — exact path. If set but missing, unreadable or invalid, startup fails; there is
+   no silent fallback.
+2. Otherwise walk from cwd upward, stopping at and including the Cargo workspace root (or
+   `NAVRUST_ROOT` when set), and use the first `navrust.toml`. If no Cargo workspace resolves, walk
+   upward to the filesystem root.
 3. Built-in defaults (identical to the template below).
 
-Existing environment overrides still take precedence over config where they
-already exist: `NAVRUST_ROOT`, `NAVRUST_SOCKET`, `RACLI_UNIX_SOCKET` (racli
-library).
-
-Strict validation: unknown keys are errors, invalid values are errors naming
-the config file path and key, and no invalid setting silently falls back to a
-default. `version = 1` is required.
+`NAVRUST_ROOT`, `NAVRUST_SOCKET` and `RACLI_UNIX_SOCKET` (racli library) still take precedence where
+they already exist. Validation is strict: unknown keys and invalid values are errors naming the
+config path and key, and `version = 1` is required.
 
 ### Schema
+
+The canonical template is `templates/navrust.toml`; this block is kept byte-identical by the
+`readme_schema_contains_config_template` unit test.
 
 ```toml
 # navrust.toml — per-project NavRust configuration (commit this)
@@ -240,475 +155,340 @@ retention_days = 30              # prune YYYY-MM-DD.jsonl older than N days; 0 =
 
 ### Behavior notes
 
-- **`[budgets]`** — every tool uses `max_chars` when the argument is omitted
-  and clamps explicit values to `max_chars_cap`. The hard floor stays
-  `MIN_MAX_CHARS = 1000` (a configured value below 1000 is still clamped up to
-  1000). Built-in values are 8000 / 32000.
-- **`[outline]`** — applied when `outline` omits `depth`, `imports`, `tests`
-  or `visibility`; explicit tool arguments override them.
-- **`[daemon] auto_start`** — default `true`; when `navrust mcp` gets
-  `DAEMON_DOWN` (connect failure only) on `tools/call`, it starts at most one
-  detached daemon (serialized across parallel calls), waits for the socket
-  handshake and retries the call once. `NAVRUST_AUTO_START=0` disables it;
-  `NAVRUST_AUTO_START=1` enables it. `navrust call` never auto-starts.
-- **`[grouping] test_globs`** — workspace-relative path patterns compiled and
-  matched with `globset` (`GlobBuilder`/`GlobMatcher`, forward-slash
-  normalized, case-sensitive, `literal_separator=false`, so `*` is not stopped
-  by separators and `**` spans directories; `**/tests/**` matches nested
-  paths). Matching paths classify as `tests` before `bench`/`src` checks. The
-  default list encodes the historical `tests`/`test` directory and
-  `tests.rs`/`test_*.rs`/`*_test.rs`/`*_tests.rs` basename rules, and custom
-  lists replace the default list. Inline `#[cfg(test)]`/test-module line-range
-  detection stays unchanged. The list must be non-empty and every entry a
-  non-empty valid glob.
-- **`[tools] disabled`** — names must be known tools; disabled tools are
-  omitted from `tools/list` and `tools/call` returns a structured tool error
-  with `isError: true`, code `TOOL_DISABLED`, naming the tool and saying it is
-  disabled in `navrust.toml` (hint names the resolved config path). The daemon
-  rejects them too (`navrust call`).
-- **`[logging] dir`** — optional base state directory. The final log directory
-  keeps the existing layout `<base>/<root-hash>/<YYYY-MM-DD>.jsonl`; the daemon
-  writes there and `navrust gain` reads the same resolved directory. The
-  default base comes from `etcetera`'s XDG strategy: `$XDG_STATE_HOME/navrust`
-  when set, else `~/.local/state/navrust`; a leading `~`/`~/` is expanded via
-  the home directory, relative paths resolve against the workspace root, and
+- **`[budgets]`**: every tool uses `max_chars` when omitted and clamps explicit values to
+  `max_chars_cap`; the hard floor is `MIN_MAX_CHARS = 1000`. Built-ins are 8000 / 32000.
+- **`[outline]`**: defaults applied when `outline` omits `depth`, `imports`, `tests` or
+  `visibility`; explicit tool arguments override them.
+- **`[daemon] auto_start`**: default `true`. `navrust mcp` starts at most one detached daemon
+  (serialized across parallel calls) on a `tools/call` `DAEMON_DOWN`, waits for the handshake and
+  retries once; `NAVRUST_AUTO_START=0/1` overrides it. `navrust call` never auto-starts.
+- **`[grouping] test_globs`**: workspace-relative path globs compiled with `globset`
+  (`GlobBuilder`/`GlobMatcher`, forward-slash normalized, case-sensitive, `literal_separator=false`,
+  so `*` spans separators and `**` spans directories; `**/tests/**` matches nested paths). Matching
+  paths classify as `tests` before `bench`/`src`. Custom lists replace the default list; inline
+  `#[cfg(test)]`/test-module range detection still applies. The list must be non-empty and every
+  entry a non-empty valid glob.
+- **`[tools] disabled`**: entries must be known tool names. Disabled tools are hidden from
+  `tools/list`; `tools/call` (and `call`) returns `TOOL_DISABLED` with a hint naming the resolved
+  config path.
+- **`[logging] dir`**: optional base state directory for `<base>/<root-hash>/<YYYY-MM-DD>.jsonl`.
+  The default base is `$XDG_STATE_HOME/navrust` or `~/.local/state/navrust` via `etcetera`; leading
+  `~`/`~/` expands to the home directory, relative paths resolve against the workspace root, and
   absolute paths are used as-is.
-- **`[logging] retention_days`** — default `30`; `0` keeps logs forever. At
-  daemon startup and on date rollover in the daemon append path, only files
-  named `YYYY-MM-DD.jsonl` in `<state_dir>/` older than the retention window
-  are deleted; `daemon.log`, pidfiles and other files are never touched.
-  Appends are serialized and written as one `json\n` buffer to an `O_APPEND`
-  file so concurrent connections cannot interleave partial lines.
+- **`[logging] retention_days`**: default `30`; `0` keeps logs forever. At daemon startup and date
+  rollover in the append path, only files named `YYYY-MM-DD.jsonl` in `<state_dir>/` older than the
+  retention window are deleted; `daemon.log`, pidfiles and other files are never touched. Appends
+  are serialized and written as one `json\n` buffer to an `O_APPEND` file.
 
-## Tools (read-only, exactly these fifteen)
+## Environment variables
 
-All responses are shaped **text**: metadata lines first
-(`total: N`, `showing: X of Y`, `truncated: true/false`, `cursor: <opaque>`
-when truncated), then extra header lines, group counts, then items, one per
-line. Budgets: default `max_chars` from `[budgets] max_chars` (built-in 8000),
-per-call `max_chars` clamped to [1000, `[budgets] max_chars_cap`] (built-in
-32000); the cap applies to the shaped text and totals are always shown.
-Pagination cursor = base64url(JSON `{v:2, off, qhash, total, fp}`), `qhash`
-over (tool, normalized args incl. filters, excl. `max_chars`/`cursor`) and
-`fp` the result-set fingerprint (ordered `(uri/line/col)` tuples for location
-lists, rendered-line hash for outline, source-text SHA-256 + rendered-line
-hash for source pages). The backend query is re-run per page; a changed
-query, total or fingerprint (even with the same total) yields `STALE_CURSOR`
-with expected/actual prefixes. Pages are disjoint and in backend order.
+- `NAVRUST_CONFIG` — exact `navrust.toml` path; missing/invalid is an error, never a fallback.
+- `NAVRUST_SOCKET` — daemon socket path (wins over the derived hashed path).
+- `NAVRUST_ROOT` — workspace root (wins over `cargo metadata` resolution and bounds config
+  discovery).
+- `NAVRUST_RACLI_BIN` — explicit `racli` binary path for `racli server`; when unset/empty, `racli`
+  is resolved from `PATH` via `which`, then the bare `racli` name.
+- `NAVRUST_AUTO_START` — `0`/`1` override for `[daemon] auto_start` in `navrust mcp`.
+- `RACLI_UNIX_SOCKET` — honoured by the racli library client when locating the supervised server
+  socket (`racli::utils::unix_socket_path_for_dir`).
+
+Workspace root resolution is `NAVRUST_ROOT`, else typed `cargo_metadata`
+(`MetadataCommand::no_deps().exec()` → `Metadata.workspace_root`), else canonical cwd on metadata
+error. Entry points resolve it once and pass it as a hint to config discovery so `cargo metadata` is
+not run twice per process.
+
+Readiness: every racli reply carries `BackendStatus` (`racli::backend_status`, metadata key
+`racli-backend`: `Ready`, `Indexing`, `Error(msg)`, `Unknown`). Before each query the daemon polls
+`GetVersion` until `Ready` (logging phase transitions to stderr) up to the 120s query deadline; an
+`Indexing` reply triggers one re-wait + retry, `Error(msg)` becomes `BACKEND_FAILED`, and deadline
+expiry is `INDEXING_TIMEOUT`.
+
+The daemon announces its root in a versioned (`PROTOCOL_VERSION = 1`) NDJSON handshake (`{version,
+root}` / `{version, root, ok}`) over the socket. Frontends derive the root the same way and report
+`ROOT_MISMATCH` (both roots shown) if the daemon serves another root. Internal messages are
+newline-delimited JSON: `DaemonRequest{id,tool,args}` → `DaemonResponse{id,ok,text|error}`.
+
+## MCP protocol (2026-07-28)
+
+`navrust mcp` implements **only** MCP `2026-07-28`
+([specification](https://modelcontextprotocol.io/specification/2026-07-28/)). There is no dual-era
+compatibility: legacy `initialize`, `notifications/initialized`, `ping`, `logging/setLevel` and
+`subscriptions/listen` are not implemented and return JSON-RPC `-32601` when sent as requests.
+Roots, Sampling and Logging are not implemented.
+
+Every request must carry `params._meta` with:
+
+- `io.modelcontextprotocol/protocolVersion` — required string; only `"2026-07-28"` is accepted.
+- `io.modelcontextprotocol/clientCapabilities` — required JSON object (`{}` is valid).
+- `io.modelcontextprotocol/clientInfo` — optional `{name, version}` (both strings when present).
+
+Missing or malformed required fields return JSON-RPC `-32602`. An unsupported version returns
+`-32022` (`UnsupportedProtocolVersionError`) with `error.data = {"supported": ["2026-07-28"],
+"requested": "<client value>"}`. Every result includes `_meta["io.modelcontextprotocol/serverInfo"]
+= {"name": "navrust", "version": "0.1.0"}`.
+
+- **`server/discover`** returns `resultType: "complete"`, `supportedVersions: ["2026-07-28"]`,
+  `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`, `instructions` (from
+  `templates/mcp/instructions.md`), `ttlMs: 3600000` and `cacheScope: "public"`.
+- **`tools/list`** returns `resultType: "complete"`, the 15 tool definitions in deterministic order
+  minus `[tools] disabled` entries (from `templates/mcp/tools.json`), `ttlMs: 3600000`, `cacheScope:
+  "public"`, and `_meta.serverInfo`.
+- **`tools/call`** returns `resultType: "complete"`, `content`, `isError` and `_meta.serverInfo`.
+  Unknown tools and tool errors use `isError: true` with the structured error JSON. Any `_meta`
+  inside `arguments` is stripped before the daemon call.
+
+No list-changed notifications are emitted (`tools.listChanged: false`). Notifications (no `id`)
+never get a response. Parse errors return `-32700`; unknown methods with an `id` return `-32601`.
+Tool calls run concurrently via `tokio::task::spawn_blocking` while responses are written in request
+order. Input lines are bounded to 8 MiB (`MAX_MCP_LINE_BYTES`); an oversized line gets `-32600` and
+the frontend keeps serving. The embedded instructions file is 510 characters with no trailing
+newline.
+
+## Tools
+
+All 15 tools are read-only and return shaped text: metadata lines first (`total: N`, `showing: X of
+Y`, `truncated: true/false`, `cursor: <opaque>` when truncated), then extra header lines, group
+counts, and items one per line. Budgets use `[budgets] max_chars` (built-in 8000), with per-call
+`max_chars` clamped to `[1000, [budgets] max_chars_cap]` (built-in 32000); totals are always shown.
+
+Cursors are v2: base64url(JSON `{v:2, off, qhash, total, fp}`). `qhash` covers `(tool, normalized
+args including filters, excluding max_chars/cursor)`; `fp` is the result-set fingerprint (ordered
+`(uri/line/col)` tuples for locations, rendered-line hash for outline, source SHA-256 plus
+rendered-line hash for source pages). The backend query is re-run per page; a changed query, total
+or fingerprint (even with the same total) yields `STALE_CURSOR` with expected/actual prefixes. Pages
+are disjoint and in backend order. Old v1 cursors are rejected as `INVALID_CURSOR`.
+
+Targets are `{"symbol":"Widget::render"}` XOR
+`{"path":"crates/demo/src/lib.rs","line":42,"character":5}` (1-based API). For a symbol target, more
+than one distinct definition yields `AMBIGUOUS` (up to 10 candidates `name [kind] path:line`, hint
+to add `kind`/`glob` or use a position); zero yields `NOT_FOUND`. Position targets skip that check
+and `symbol_search` is exempt. `kind`/`glob` may sit beside `target` or inside it (top-level wins);
+for position targets they are accepted but do not filter. `kind` matches racli `SymbolKind` display
+names case-insensitively (`STRUCT`, `FUNCTION`, `METHOD`, `INTERFACE`, `ENUM`, `ENUM_MEMBER`, ...),
+with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
 
 1. **`outline(path, depth?, imports?, tests?, visibility?, kind?, pattern?, max_chars?, cursor?)`**
-   — ast-grep-outline in-process, progressive disclosure:
-   - `depth` 1|2|3, **default 2**:
-     - `1`: top-level types/modules only with grouped summaries, e.g.
-       `L2183-2218 struct Ledger · impl Ledger: 146 methods`; impls are
-       grouped by self type with member counts and the remaining top-level
-       categories are summarized with counts and ranges; imports are only a
-       summary.
-     - `2`: all retained top-level items plus member names (no signatures).
-     - `3`: plus signatures (member line format
-       `  Parent.member L<start>-<end> <kind>: <signature>`).
-   - `imports` bool, **default false**: include/exclude `use` items.
-   - `tests` bool, **default false**: include/exclude test modules/items and
-     test files using the classifier/ranges (`tests.rs`, `tests/` dir,
-     `#[cfg(test)]`, `mod tests`/`*_tests`).
-   - `visibility` `all|public|private`, **default all**: `public` keeps
-     top-level items with a `pub` modifier (impl blocks are always containers)
-     and members with `pub`; `private` is the inverse. Filters apply at every
-     depth; a container is kept when itself or any retained member matches.
-   - `kind`: optional CSV filter using outline kinds
-     `struct, enum, trait, impl, function, method, type, const, static, mod,
-     field, enumMember` (model aliases such as `interface`, `object`,
-     `constant`, `typeParameter`, `variable`, `module` accepted).
-   - `pattern`: optional regex over item/member names; a container is retained
-     when its own name matches (all members kept) or when matching members
-     exist (only matching members kept).
-   - Ranges are always shown as `L<start>-<end>`.
-2. **`symbol_search(query, scope?, max_chars?, cursor?)`** —
-   `Client::search_with_options` (workspace scope by default;
-   `scope: "workspace-and-dependencies"` optional). One line per symbol:
-   `name [KIND] path:line:col`. Duplicate results are removed.
-3. **`definition(target, hover=true, source=false, kind?, glob?, max_chars?, cursor?)`** —
-   resolves definitions (typed `find_definition` at the resolved
-   definition position(s)); with `hover` the signature is extracted from
-   the hover markdown, with `source` the whole numbered source is shown
-   instead, one output line per item and paginated losslessly (oversized
-   single lines are emitted whole, never silently dropped). `target` is
-   `{"symbol": "Ledger::apply_funding"}` XOR
-   `{"path": "...", "line": 3156, "character": 12}` (1-based API);
-   optional `kind`/`glob` may accompany either form.
-4. **`references(target, kind?, glob?, max_chars?, cursor?)`** —
-   `find_references` at the resolved definition. Locations are deduplicated by
-   `(uri,start,end)` before counting/grouping/pagination, then the declaration
-   location is excluded from items and from `total` and shown as a separate
-   header line `definition: path:line:col Name [KIND]`. Results are grouped
-   `src`/`tests`/`bench`/`other` with per-group counts first, then
-   `path:line:col: <source line>` locations. Tests classification covers a
-   `tests`/`test` path segment, a `tests.rs`/`test_*.rs`/`*_test.rs`/
-   `*_tests.rs` basename, or any line inside a `tests`/`test_*`/`*_tests`
-   module or `#[cfg(test)]` item (per-file ranges from the in-process outline,
-   cached by file content hash).
-5. **`symbol_source(target, kind?, glob?, max_chars?, cursor?)`** —
-   complete item source via the same `definition_details` source path and
-   line-paginated output as `definition source=true` (identical line stream
-   and cursor fingerprint; source SHA-256 included so a file change
-   mid-pagination gives `STALE_CURSOR`).
-6. **`callers(target, depth=1, kind?, glob?, max_chars?, cursor?)`** —
-   racli call hierarchy incoming only via typed `Client::prepare_call_hierarchy`
-   + `Client::incoming_calls`; `depth` clamped to [1, 3]. Results are
-   deduplicated by caller location, the target itself is excluded and self
-   calls are reported as `recursive: true (N self-call sites)`; the root is
-   shown as a `center:` header line. Grouped `production:`/`tests:` (plus
-   `external:` for non-workspace paths) with counts first; lines are
-   `name path:line:col`.
-7. **`callees(target, depth=1, kind?, glob?, max_chars?, cursor?)`** —
-   racli call hierarchy outgoing only (`Client::outgoing_calls`), same depth
-   clamp, dedup and headers. Workspace callees are grouped
-   `production:`/`tests:`; non-workspace std/dependency toolchain paths go to
-   a separate `external:` group so core-library noise does not swamp
-   workspace callees.
-8. **`implementations(target, kind?, glob?, max_chars?, cursor?)`** —
-   typed `Client::find_implementations`. Ambiguous symbol names (`Venue`:
-   trait vs `BacktestError::Venue`) return `AMBIGUOUS` unless `kind`/`glob`
-   narrows them (`kind: "trait"` normalizes to racli's `INTERFACE`). Grouped
-   `src`/`tests`/`bench`/`other` with counts first; each item shows the impl
-   location plus the `impl Trait for Type` source text. Test-scope ranges
-   classify e.g. `impl Venue for FaultVenue` at
-   `crates/backtest/src/engine.rs:7701` as `tests`.
-9. **`context(target, include?, max_chars?)`** — composite one-call context.
-   `include` is a subset of `signature, documentation, source, callers,
-   callees, references, implementations, tests` (default
-   `["signature","documentation","callers","tests"]`), always rendered in that
-   canonical order. `callers` is production callers only; `tests` groups test
-   callers by test file with function names; `references` is group counts only;
-   `source` is a bounded excerpt; `implementations` is counts + first few.
-   **Not cursor-paged:** continuations go through the specialized paginated
-   tools; see Budget policy below.
-10. **`impact(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — what is
-    affected before editing. `depth` is 1 (default) or 2. Header reports
-    `production_callers`, `test_coverage` and `direct_files_affected`;
-    depth 2 adds bounded `first_caller <- its callers` second-order lines. For
-    type/trait targets it also reports implementations and reference counts by
-    group. Cursor-paginated.
-11. **`module_tree(crate? | path?, depth=2, max_chars?, cursor?)`** — nested
-    module tree / responsibilities. Provide exactly one of `crate` (workspace
-    crate name) or `path` (directory/file); omit both for a workspace summary
-    (one line per crate with src path + file/line counts). `depth` defaults to
-    2 and is clamped to [1,6]. Walks `.rs` files (skips `target/`), summarizes
-    each file with `lines=N` and top-level symbols/impl method counts via the
-    in-process outline, and marks test files/modules `[tests]`. Handles
-    `mod.rs` plus submodule directories. Cursor-paginated.
-12. **`dependencies(crate?, reverse=false, depth=1, max_chars?, cursor?)`** —
-    workspace crate dependencies from `cargo_metadata`'s typed `Resolve` graph
-    (never parse `cargo tree` text). Omit `crate` for a workspace summary.
-    Forward edges are `dependent -> dependency`; `reverse=true` walks crates
-    depending on it. `depth` defaults to 1, clamped [1,4]. Workspace-internal
-    edges are sorted; external deps are summarized as `external: N`.
+   — ast-grep-outline in-process:
+   - `depth` `1|2|3`, default `2`: `1` = top-level types/modules plus grouped summaries (impls
+     grouped by self type with member counts, e.g. `L10-20 struct Widget · impl Widget: 3 methods`;
+     remaining categories summarized with counts/ranges; imports summarized only); `2` = plus member
+     names (no signatures); `3` = plus signatures (` Parent.member L<start>-<end> <kind>:
+     <signature>`).
+   - `imports` default `false`: include `use` items. `tests` default `false`: include test
+     modules/items and test files via the classifier/ranges. `visibility` `all|public|private`,
+     default `all`: `public` keeps top-level items/members with `pub` (impl blocks stay as
+     containers), `private` is the inverse; filters apply at every depth and containers are kept
+     when themselves or a retained member matches.
+   - `kind` (CSV of `struct, enum, trait, impl, function, method, type, const, static, mod, field,
+     enumMember`; aliases `interface`, `object`, `constant`, `typeParameter`, `variable`, `module`
+     accepted) and `pattern` (regex over item/member names; a matching container keeps all members,
+     otherwise only matching members are kept). Output kind names are friendly names (`mod`,
+     `trait`, `impl`, `type`, `const`, `static`, `field`, `enumMember`, ...), mapped from
+     `ast_grep_outline::model::SymbolType`. Ranges are always `L<start>-<end>`.
+2. **`symbol_search(query, scope?, max_chars?, cursor?)`** — workspace symbol search; `scope`
+   `"workspace"` (default) or `"workspace-and-dependencies"`. One line per symbol: `name [KIND]
+   path:line:col`; duplicates removed.
+3. **`definition(target, hover=true, source=false, kind?, glob?, max_chars?, cursor?)`** — resolved
+   definitions (`find_definition`). `hover` extracts signature text from hover markdown;
+   `source=true` shows the complete numbered source instead, one output line per item, paginated
+   losslessly (oversized single lines emitted whole; source SHA-256 in the fingerprint).
+4. **`references(target, kind?, glob?, max_chars?, cursor?)`** — `find_references` at the resolved
+   definition. Deduplicated by `(uri,start,end)` before counting/grouping/pagination; the
+   declaration is excluded from items and `total` and shown as a separate `definition: path:line:col
+   Name [KIND]` header. Grouped `src`/`tests`/`bench`/`other` with counts first, then
+   `path:line:col: <source line>`. Test classification covers a `tests`/`test` path segment,
+   `tests.rs`/`test_*.rs`/`*_test.rs`/`*_tests.rs` basenames, or lines in `tests`/`test_*`/`*_tests`
+   modules or `#[cfg(test)]` items (cached by file content hash).
+5. **`symbol_source(target, kind?, glob?, max_chars?, cursor?)`** — complete item source via the
+   same source path and line pagination as `definition source=true` (same line stream and cursor
+   fingerprint).
+6. **`callers(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — inbound call hierarchy via
+   `Client::prepare_call_hierarchy` + `Client::incoming_calls`; `depth` clamped to `[1,3]`.
+   Deduplicated by caller location; target excluded; self-calls shown as `recursive: true (N
+   self-call sites)`; root is a `center:` header line. Groups `production:`/`tests:` (plus
+   `external:` for non-workspace paths); lines are `name path:line:col`.
+7. **`callees(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — outbound call hierarchy via
+   `Client::outgoing_calls`; same clamp/dedup/headers. Workspace callees are `production:`/`tests:`;
+   non-workspace std/dependency paths go to a separate `external:` group.
+8. **`implementations(target, kind?, glob?, max_chars?, cursor?)`** — typed
+   `Client::find_implementations`. Ambiguous names (e.g. trait `Renderer` vs
+   `WidgetError::Renderer`) return `AMBIGUOUS` unless `kind`/`glob` narrows them. Grouped
+   `src`/`tests`/`bench`/`other` with counts first; each item shows the impl location plus `impl
+   Trait for Type` source. Test-scope ranges classify impls inside tests as `tests`.
+9. **`context(target, include?, max_chars?)`** — composite one-call context. `include` is a subset
+   of `signature, documentation, source, callers, callees, references, implementations, tests`
+   (default `["signature","documentation","callers","tests"]`), always rendered in canonical order.
+   `callers` = production callers; `tests` = test callers grouped by file with test function names;
+   `references` = group counts only; `source` = bounded excerpt; `implementations` = counts + first
+   few. **Not cursor-paged**: continuations go through specialized tools. Budget policy prioritizes
+   metadata, definition header and `signature`, then water-fills the rest (largest section loses its
+   last line first) with hard caps: documentation 6 lines, source 12, callees 20, implementations 5.
+   A `continuation:` section names every clipped/omitted requested section with counts and follow-up
+   tool (`source` → `symbol_source`, `references` → `references`, `callers`/`tests` → `callers`,
+   `callees` → `callees`, `implementations` → `implementations`); any clipping sets `truncated:
+   true`.
+10. **`impact(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — affected-callers view.
+    `depth` is strictly `1` or `2` (other values → `INVALID_ARGS`). Header reports
+    `production_callers`, `test_coverage`, `direct_files_affected`; depth 2 adds bounded
+    `first_caller <- its callers` second-order lines (capped at 20 with a continuation note).
+    Type/trait targets also report implementations and reference counts by group. Direct files
+    combine production callers, test callers and implementation files. Cursor-paginated.
+11. **`module_tree(crate? | path?, depth=2, max_chars?, cursor?)`** — nested module
+    tree/responsibilities. Provide exactly one of `crate` or `path`; omit both for a workspace
+    summary (one line per crate with src path + file/line counts, sorted by crate name). `depth`
+    default 2, clamped `[1,6]`. Walks `.rs` files skipping `target/`, summarizes each file with
+    `lines=N` and top-level symbols/impl method counts via the in-process outline (cap 40 symbol
+    tokens with `+K more`), marks test files/modules `[tests]`, and handles `mod.rs` plus submodule
+    directories. Cursor-paginated.
+12. **`dependencies(crate?, reverse=false, depth=1, max_chars?, cursor?)`** — workspace crate
+    dependencies from `cargo_metadata`'s typed `Resolve` graph (never parses `cargo tree` text).
+    Omit `crate` for a workspace summary. Forward edges are `dependent -> dependency`;
+    `reverse=true` walks dependents. `depth` default 1, clamped `[1,4]`. Workspace-internal edges
+    are sorted; external deps are counted as `external: N` (distinct names, never listed).
     Cursor-paginated.
-13. **`diff_context(base=HEAD, paths?, max_chars?, cursor?)`** — changed symbols
-    and affected callers before committing. Runs `git diff -U0 <base> --
-    '*.rs'` in the workspace root, maps hunks to enclosing outline symbols,
-    and reports `path:start-end Name [KIND]` with production/test caller
-    counts and up to 5 listed callers per symbol. Untracked `.rs` files are
-    marked `[untracked]`. Empty diff returns a clear `no changes` message;
-    non-git repos return a structured error. Cursor-paginated.
-14. **`text_search(query, fixed_string=false, case=smart, glob?, max_chars?, cursor?)`**
-    — in-process ripgrep-library text search (`grep-searcher` `SearcherBuilder`
-    + a custom `Sink` counting every match in one full pass,
-    `grep-regex` `RegexMatcherBuilder`, `ignore` `WalkBuilder`, `globset`).
-    Walks all workspace text files honoring `.gitignore` and skipping hidden
-    files, `.git/` and `target/`; `glob` filters workspace-relative paths
-    (`crates/accounting/**`, `*.md`). `case` is `smart` (default;
-    case-insensitive unless the query has an uppercase literal), `sensitive`
-    or `insensitive`; `fixed_string` makes the query literal. Output header is
-    `total: N matches in M files`, `showing: X of N`, `truncated`, optional
-    `cursor`, then group counts (`src`/`tests`/`bench`/`other` via the fixed
-    classifier including inline test ranges) and items grouped by group, then
-    by file with per-file counts; each match is `path:line:col: <line text>`
-    with the line text trimmed and capped at 200 chars (marked `[trimmed]`).
-    Cursor v2 includes the result-set fingerprint (same-count changed results
-    ⇒ `STALE_CURSOR`). Empty result prints `0 matches`. **`raw_chars` for
-    `text_search`:** the sum over every matching line of that line's character
-    count excluding its line terminator, measured before trimming/capping and
-    before budget slicing.
-15. **`changes_since(base=HEAD, paths?, max_chars?, cursor?)`** — changed
-    symbols since a git revision (default `HEAD`, same as `diff_context`).
-    Reuses the `diff_context` hunk→symbol mapping and returns changed symbols
-    grouped by file with production/test caller counts; optional
-    comma-separated `paths` prefix filter. Empty diff reports
-    `no changes since <base>`. Cursor-paginated.
+13. **`diff_context(base=HEAD, paths?, max_chars?, cursor?)`** — changed symbols and affected
+    callers. Runs `git diff -U0 <base> -- '*.rs'` in the workspace root, maps hunks to the most
+    specific enclosing outline symbol (method beats impl, field beats struct), and reports
+    `path:start-end Name [KIND]` with production/test caller counts and up to 5 listed callers.
+    Unmapped hunks are `path:start-end <unmapped> [NONE]`; caller resolution failures are inline.
+    Untracked `.rs` files are `[untracked]`; empty diffs report `no changes`; non-git repos return a
+    structured error. Cursor-paginated.
+14. **`text_search(query, fixed_string=false, case=smart, glob?, max_chars?, cursor?)`** —
+    in-process grep-searcher/grep-regex/ignore/globset search. Honours `.gitignore`, skips hidden
+    files, `.git/` and `target/`; `glob` filters workspace-relative paths (e.g. `crates/demo/**`,
+    `*.md`). `case` is `smart` (default: case-insensitive unless the query has an uppercase
+    literal), `sensitive` or `insensitive`; `fixed_string` makes the query literal. Output: `total:
+    N matches in M files`, `showing: X of N`, `truncated`, optional `cursor`, group counts
+    (`src`/`tests`/`bench`/`other` via the classifier including inline test ranges), then items
+    grouped by group and file with per-file counts; each match is `path:line:col: <line text>` (line
+    text trimmed and capped at 200 chars, marked `[trimmed]`). Empty results print `0 matches`.
+    `raw_chars` is the sum over all matching lines of each line's character count excluding its
+    terminator, measured before trimming/capping/budget slicing.
+15. **`changes_since(base=HEAD, paths?, max_chars?, cursor?)`** — changed symbols since a git
+    revision (default `HEAD`, same as `diff_context`), reusing its hunk→symbol mapping, grouped by
+    file with production/test caller counts; optional comma-separated `paths` prefix filter. Empty
+    diff reports `no changes since <base>`. Cursor-paginated.
 
-**Diagnostics (deferred, not implemented):** the pinned racli 0.4.0 typed
-client has no diagnostics RPC (see the context-assembly notes below), and
-there is no warm cached diagnostics path available cheaply; `diagnostics` is
-therefore not a tool.
+Diagnostics is not a tool: pinned racli 0.4.0 exposes `get_version`, `search`,
+`search_with_options`, `find_definition`, `find_implementations`, `find_references`, `rename`,
+`prepare_call_hierarchy`, `document_symbols`, `incoming_calls`, `outgoing_calls` and `hover`, but no
+diagnostics RPC; obtaining diagnostics would require a full `cargo check`/`clippy` in the query
+path.
 
-**Ambiguity:** for a symbol target, definitions are resolved first. More
-than one *distinct* definition location ⇒ `AMBIGUOUS` error listing up to
-10 candidates (`name [kind] path:line`) with a hint to add `kind`/`glob`
-or use a position target — navrust never silently picks one. Zero ⇒
-`NOT_FOUND`. Position targets skip this check; `symbol_search` is exempt.
-`kind` is matched case-insensitively against racli's `SymbolKind` display names
-(`STRUCT`, `FUNCTION`, `METHOD`, `INTERFACE`, `ENUM`, `ENUM_MEMBER`, ...);
-friendly aliases (`trait`→`INTERFACE`, `const`→`CONSTANT`, etc.) are
-normalized.
+## Logging and `raw_chars`
 
-### Logging & `raw_chars`
+The daemon appends one JSONL record per query (success or error) to `<[logging] dir or
+$XDG_STATE_HOME/navrust or ~/.local/state/navrust>/<root-hash>/<YYYY-MM-DD>.jsonl` (daemon-local
+date). Success records: `ts`, `tool`, `target` (symbol name, query or `path:line`; never code
+bodies), `raw_chars`, `returned_chars`, `truncated`, `latency_ms`, `error_code` (`null`). Error
+records use `returned_chars: 0`, `truncated: false`, and the error code. Detached daemons keep
+output in `daemon.log` and pid in `daemon.pid` under the same `<root-hash>/`.
 
-The daemon appends one JSONL record per query (success or error) to
-`<[logging] dir or $XDG_STATE_HOME/navrust or ~/.local/state/navrust>/<root-hash>/<YYYY-MM-DD>.jsonl`
-(daemon-local date): `ts, tool, target` (symbol name, query or `path:line` —
-never code bodies), `raw_chars, returned_chars, truncated, latency_ms,
-error_code`. Detached daemons keep their process output in `daemon.log` and
-their pid in `daemon.pid` under the same `<root-hash>/` directory. **raw_chars definition:** uniformly for all tools, the length of the rendered pre-budget
-text (all item lines before pagination/shaping); for `text_search` it is the
-sum of matched line lengths as documented above. On backend failure it is 0.
+`raw_chars` is uniformly the length of the rendered pre-budget text (all item lines before
+pagination/shaping); for `text_search` it is the sum of matched line lengths described above; on
+backend failure it is 0.
+
+Daemon-global caches: `test_ranges_cache` stores test-scope line ranges per workspace path validated
+by file SHA-256 (re-parsed only when content changes), and `outline_spans_cache` stores outline
+spans per `(path, file SHA-256)` (bounded to 4096 entries). RA responses are not cached across
+differing code states.
+
+`navrust gain` reads the configured log directory and reports in text and JSON (`--format json`),
+per tool and in `total`: `calls`, `raw_chars`, `returned_chars`, `saved_pct`, `truncations`,
+`errors`, `latency_p50_ms`, `latency_p95_ms`. `--since` filters records by time; text output ends
+with a `totals:` block.
 
 ## Error codes
 
-Error shape everywhere: `{"error": {"code", "message", "hint"}}` (in MCP
-tool error content as JSON text; in the daemon protocol as a typed field;
-`call` prints it to stderr and exits 1).
+Error shape everywhere: `{"error": {"code", "message", "hint"}}` (MCP tool error content as JSON
+text; daemon protocol as a typed field; `call` prints it to stderr and exits 1).
 
 | Code | Meaning |
-|---|---|
-| `AMBIGUOUS` | Symbol resolved to >1 distinct definitions; candidates listed. |
-| `NOT_FOUND` | No definition/references/outline items found. |
+| --- | --- |
+| `AMBIGUOUS` | Symbol resolved to more than one distinct definition; candidates listed. |
+| `NOT_FOUND` | No definition, references or outline items found. |
 | `INVALID_TARGET` | `target` is not exactly one of the symbol/position forms. |
-| `INVALID_ARGS` | Other argument problems (bad `scope`, `max_chars`, unknown tool…). |
-| `TOOL_DISABLED` | Tool is listed in `[tools] disabled` in the active `navrust.toml`; hidden from `tools/list` and rejected on `tools/call`/`call`. |
+| `INVALID_ARGS` | Other argument problems (bad `scope`, `max_chars`, unknown tool, etc.). |
+| `TOOL_DISABLED` | Tool is in `[tools] disabled`; hidden from `tools/list` and rejected on `tools/call`/`call`. |
 | `INVALID_CURSOR` | Cursor undecodable, wrong version, or offset out of range. |
-| `STALE_CURSOR` | Cursor issued for a different query, or the re-run total/result fingerprint changed (expected vs actual shown; fingerprint prefix included). |
+| `STALE_CURSOR` | Cursor was for a different query, or the re-run total/result fingerprint changed (expected vs actual shown; fingerprint prefix included). |
 | `DAEMON_DOWN` | Frontend/`call` cannot reach the daemon (connect failure); hint names `navrust serve` in the workspace root. |
-| `DAEMON_NO_RESPONSE` | Daemon accepted the connection at the socket but closed it without a response (post-connect handshake/request write or read failure, EOF, or empty reply). Hint points to the daemon's stderr/log and `navrust serve`; a closed stdout/stderr pipe can break a running daemon. |
+| `DAEMON_NO_RESPONSE` | Daemon accepted the connection but closed it without a response (handshake/request write or read failure, EOF, empty reply); hint points to daemon log/stderr and `navrust serve`. |
 | `ROOT_MISMATCH` | Daemon serves a different workspace root than this process resolved (both shown). |
 | `BACKEND_FAILED` | racli failed (after one supervised-server restart for transport failures), outline extraction failed, or RA reported `BackendStatus::Error`. |
-| `INDEXING_TIMEOUT` | Backend not ready / query exceeded the 120s deadline; retryable. |
+| `INDEXING_TIMEOUT` | Backend not ready or query exceeded the 120s deadline; retryable. |
 | `PROTOCOL_ERROR` | Daemon handshake/protocol mismatch; restart `navrust serve`. |
-
-## Correctness and semantic navigation
-
-- Classification: `src/**/tests.rs` and `test_*.rs` etc. are `tests`; inline
-  test scopes (`#[cfg(test)] mod submission_tests`, `mod tests`) are detected
-  from 1-based line ranges with a per-file cache keyed by file content hash.
-  Detection uses the tree-sitter AST, so text inside string literals and
-  comments is ignored. Residual limitations: a combined predicate such as
-  `#[cfg(all(test, feature = "x"))]` or an inline test function without
-  `#[cfg(test)]` is still not detected.
-- Dedup: every location list is deduplicated by `(uri,start,end)` before
-  counting, grouping, fingerprinting or pagination.
-- References: the declaration is never an item or part of `total`; the
-  `definition:` header line is emitted separately and reference counts exclude
-  the declaration.
-- Lossless source paging: `definition source=true` paginates output lines; a
-  single over-budget source line is emitted whole rather than silently
-  truncated (`AllowFull`), and the cursor fingerprint includes the source SHA-256
-  so an edit mid-pagination returns `STALE_CURSOR`.
-- Cursor v2: `{v:2, off, qhash, total, fp}`; old v1 cursors are rejected as
-  `INVALID_CURSOR`.
-- Semantic tools: `symbol_source`, `callers`, `callees`, `implementations`;
-  outline progressive disclosure (default depth 2, imports=false,
-  tests=false, visibility=all, kind/pattern filters). All share the same
-  shaped-text, budget, cursor-v2 fingerprint and JSONL logging contract.
-
-## Context assembly
-
-- **`context`** is the composite headline tool ("one semantic question per
-  tool call") and is **not cursor-paged**. Its deterministic budget policy:
-  - metadata + definition header + `signature` are prioritized;
-  - remaining sections share the post-header budget by water-filling (the
-    largest rendered section loses its last line first), so smaller sections
-    are not starved;
-  - hard caps: documentation 6 lines, source 12 lines, callees 20, impls 5;
-  - a `continuation:` section names every clipped/omitted requested section
-    with counts and the follow-up tool (`source` -> `symbol_source`,
-    `references` -> `references`, `callers`/`tests` -> `callers`, `callees`
-    -> `callees`, `implementations` -> `implementations`), e.g. `source
-    available (97 lines) via symbol_source`, `callers detail clipped: 3 of 8
-    shown via callers`;
-  - any clipping sets `truncated: true`.
-- **`impact`** depth is strict 1 or 2 (other values -> `INVALID_ARGS`).
-  Direct files affected combine production callers, test callers and (for
-  type/trait targets) implementation files. Second-order callers are capped at
-  20 with a continuation note.
-- **`module_tree`** uses `cargo_metadata` (no-deps) to map a crate name to its
-  lib/bin source directory; workspace summary sorts crates by name.
-  Per-file summaries cap at 40 top-level symbol tokens with `+K more`.
-- **`dependencies`** builds a pure `DepGraph` (`workspace` set + `dependent ->
-  dependency` edges) from `Metadata::resolve.nodes[*].dependencies`; BFS is
-  level-bounded and sorted. External packages are counted (distinct names),
-  never listed individually (schema kept minimal, no `external` flag).
-- **`diff_context`**: hunks are mapped to the most specific
-  enclosing outline span (a method beats its impl block; a field beats its
-  struct). Hunk changes with no outline symbol are shown as `path:start-end
-  <unmapped> [NONE]`; caller resolution failures are shown inline rather than
-  killing the whole query.
-- **Diagnostics decision:** deferred. Evidence: pinned `racli = "=0.4.0"`
-  `racli::client::Client` exposes only `get_version`, `search`,
-  `search_with_options`, `find_definition`, `find_implementations`,
-  `find_references`, `rename`, `prepare_call_hierarchy`,
-  `document_symbols`, `incoming_calls`, `outgoing_calls`, `hover` (src/client.rs);
-  `RacliBackend` mirrors the same list (src/racli_backend.rs). There is no
-  diagnostics RPC; `racli::lsp_events` consumes LSP events inside the racli
-  server, and obtaining diagnostics would require a fresh full `cargo
-  check`/`clippy` in the query path (multi-minute, not warm/cached), which
-  violates the cheap/correct decision rule.
-## text_search and token efficiency
-
-- **Stateless per-call delivery.** Every tool call returns full budgeted
-  content. There is no session id, delivery history or stubbing; identical
-  repeated calls both return fresh content.
-- **Daemon-global content-keyed caches:** `test_ranges_cache` stores
-  test-scope line ranges per workspace path validated by the file's SHA-256
-  (re-parsed only when the hash changes), and `outline_spans_cache` stores
-  outline symbol spans per `(path, file SHA-256)` (bounded to 4096 entries).
-  Both are fields of the single daemon `BackendState`. RA responses are not
-  cached across differing code states.
-- **`navrust gain`:** text and JSON (`--format json`) report per tool and in
-  `total`: `calls`, `raw_chars`, `returned_chars`, `saved_pct`, `truncations`,
-  `errors`, `latency_p50_ms`, `latency_p95_ms`; `--since` filters records by
-  time. The text output ends with a `totals:` block.
-- **Benchmark suite:** implemented under `bench/` (see "Benchmark suite"
-  below); shell-command compression remains future work.
 
 ## Benchmark suite
 
-`bench/` contains a reproducible navigation benchmark. Run it against any
-Rust workspace from the repository root with:
+`bench/` contains a reproducible navigation benchmark. Run it against any Rust workspace:
 
 ```sh
 bench/run --root /path/to/workspace
 ```
 
-The runner (`src/bench/runner/`, binary `src/bin/navrust-bench.rs`) starts a
-fresh `navrust serve` daemon in the target workspace, runs each task across
-the `shell`, `navrust_tools` and `navrust_context` arms, scores expected
-answer items by substring matching, evaluates data-driven budgets from
-`bench/tasks.json`, writes `bench/reports/<date>/report.md` + `report.json`,
-stops the daemon with SIGTERM and exits non-zero on any budget failure. The
-target workspace is only queried read-only; the runner fails clearly if the
-workspace HEAD differs from the verified `workspace_head` in
-`bench/tasks.json`. The committed `bench/tasks.json` is a small synthetic
-example using a fictional `crates/demo` crate. Metrics and the exact metric
-formulas are documented in `bench/README.md` and implemented/tested in
-`src/bench/metrics.rs` (`tests/bench_metrics.rs`).
+The runner (`src/bench/runner/`, binary `src/bin/navrust-bench.rs`) starts a fresh `navrust serve`
+daemon in the target workspace, runs each task across `shell`, `navrust_tools` and `navrust_context`
+arms, scores expected items by substring matching, evaluates data-driven budgets from
+`bench/tasks.json`, writes `bench/reports/<date>/report.md` + `report.json`, stops the daemon with
+SIGTERM, and exits non-zero on any budget failure. The target is queried read-only; the runner fails
+clearly if workspace HEAD differs from `workspace_head` in `bench/tasks.json`. The committed
+`bench/tasks.json` is a small synthetic example using a fictional `crates/demo` crate and is
+validated by `tests/bench_metrics.rs`. Metric definitions are in `bench/README.md` and
+implemented/tested in `src/bench/metrics.rs`; `/bench/reports/` is ignored by git.
 
 ## Module layout
 
-- `src/core/{mod,args,classify,cursor,error,page,path,process,target}.rs` —
-  domain errors, hashing, cursor v2/shaping, target/classification helpers and
-  their unit tests.
-- `src/config.rs` — `navrust.toml` schema/defaults/validation, discovery
-  precedence with workspace-root hints, XDG state-dir resolution, `navrust
-  init` template and disabled-tool error.
-- `src/daemon/{mod,protocol,log,client,server,lifecycle}.rs` — daemon, client
-  protocol, JSONL logging/retention and detached lifecycle (`serve --detach`,
-  `daemon start|stop|status`, pidfile, handshake probe).
-- `src/mcp/{mod,schemas,protocol,stdio}.rs` — stdio MCP frontend for the
-  2026-07-28 stateless protocol (`server/discover`, `tools/list`,
-  `tools/call`, `_meta` validation, concurrent in-flight calls with ordered
-  responses, bounded input lines, auto-start), with `schemas.rs` loading the
-  15 tool schemas from `templates/mcp/tools.json`.
-- `src/gain.rs` — JSONL aggregation and per-tool/total gain metrics.
-- `src/output.rs` — non-panicking stderr/stdout helpers (`logline!`, `out!`,
-  `outln!`) that ignore closed-pipe write errors.
-- `src/text_search.rs` — in-process ripgrep-library `text_search`.
-- `src/backend/{mod,state,supervisor}.rs` — backend state, racli child/client
-  supervision, `execute_tool` and shared tool outcome.
+- `src/core/{mod,args,classify,cursor,error,page,path,process,target}.rs` — domain errors, hashing,
+  cursor v2/shaping, target/classification helpers and unit tests.
+- `src/config.rs` — `navrust.toml` schema/defaults/validation, discovery precedence, XDG state dir,
+  `init` template and disabled-tool error.
+- `src/daemon/{mod,protocol,log,client,server,lifecycle}.rs` — daemon, client protocol, JSONL
+  logging/retention, detached lifecycle and pidfile/handshake helpers.
+- `src/mcp/{mod,schemas,protocol,stdio}.rs` — MCP 2026-07-28 frontend (`schemas.rs` loads
+  `templates/mcp/tools.json`; protocol/stdio implement discovery, tools, `_meta`, concurrency,
+  bounded lines and auto-start).
+- `src/gain.rs` — JSONL aggregation and gain metrics. `src/output.rs` — stdout/stderr helpers that
+  ignore closed-pipe writes. `src/text_search.rs` — in-process text search.
+- `src/backend/{mod,state,supervisor}.rs` — backend state, racli child/client supervision,
+  `execute_tool` and shared tool outcome.
 - `src/backend/outline/{mod,extract,render}.rs`,
   `src/backend/navigation/{mod,search,definition,references,call_hierarchy,implementations,hover}.rs`,
   `src/backend/diff/{mod,git,entries,tool}.rs`, plus
-  `{resolve,semantic,context,impact,module_tree,dependencies,changes_since}.rs`
-  — one concern per module (target resolution/classification, outline,
-  navigation tools, shared semantic collectors, `context`, `impact`,
-  `module_tree`, `dependencies`, `diff_context`/diff entries, and git-base
-  `changes_since`).
-- `src/bench/runner/{mod,options,exec,report}.rs` +
-  `src/bench/{mod,metrics}.rs` + `src/bin/navrust-bench.rs` — benchmark
-  metrics, task options, live daemon orchestration, report generation. Task
-  definitions and budgets live in `bench/tasks.json`; usage and metric
-  definitions are in `bench/README.md`.
-- `templates/navrust.toml` — canonical `navrust.toml` template included by
-  `src/config.rs` and mirrored verbatim in the Schema section above.
-- `templates/usage.txt` — CLI usage/help text included by `src/main.rs`
-  (with the crate version substituted at runtime).
-- `templates/mcp/instructions.md` and `templates/mcp/tools.json` — MCP
-  server instructions and the 15 tool schemas included by `src/mcp/`.
+  `{resolve,semantic,context,impact,module_tree,dependencies,changes_since}.rs` — target
+  resolution/classification, outline, navigation, shared semantic collectors, context, impact,
+  module tree, dependencies, diff context and changes_since.
+- `src/bench/runner/{mod,options,exec,report}.rs` + `src/bench/{mod,metrics}.rs` +
+  `src/bin/navrust-bench.rs` — benchmark metrics, options, daemon orchestration and reporting.
+- `templates/navrust.toml` — canonical config template included by `src/config.rs` and mirrored
+  verbatim above. `templates/usage.txt` — CLI usage/help included by `src/main.rs` with `{version}`
+  substituted at runtime. `templates/mcp/{instructions.md,tools.json}` — MCP instructions and 15
+  tool schemas included by `src/mcp/`.
 
-## Development
+## Development and testing
 
 ```sh
-cargo test            # 125 tests: 34 library unit + 5 main unit + 86 integration tests (no RA needed)
+cargo fmt --check
+cargo clippy --all-targets --offline -- -D warnings
+cargo test --locked
 cargo install --path . --locked
 ```
 
+`cargo test --locked` currently runs **125 tests**: 34 library unit, 5 main-binary unit, 86
+integration and 0 doc tests. Install `protoc` before building (see [Requirements](#requirements)).
 
-## Recorded future backend decisions (documented, not built)
+## Limitations and non-goals
 
-- **`module_deps` via cargo-modules, filtered at the source:** the
-  cargo-modules `analyzer` module is `pub(crate)` — there is no public
-  typed graph API (public surface is only `command` + `options`). Future
-  work must therefore use the cargo-modules dependencies command's filter options
-  (upstream `src/command/dependencies/filter.rs`) to focus a module or
-  subgraph *before* rendering — via the lib command call or CLI flags —
-  and parse only the focused DOT edges. Whole-crate DOT must never be
-  returned (measured 706k chars / 3138 edges for the accounting crate).
-- **`expand` via targeted cargo-expand subprocess:** cargo-expand is a
-  binary-only crate (no lib target). `expand` = targeted subprocess
-  `cargo expand -p <pkg> --lib <item>` (measured working on the pinned
-  toolchain, no nightly needed), then parse the expanded source with
-  ast-grep-core and slice out only the requested item's node range before
-  budgeting. Never whole-crate expansion into context.
-- **`text_search` via ripgrep libraries in-process:**
-  `grep-searcher` (`SearcherBuilder` + a custom `Sink` counting ALL matches in
-  one pass over every file), `grep-regex` (`RegexMatcherBuilder`: smart-case,
-  fixed-string), `ignore` (`WalkBuilder`: gitignore-aware traversal, hidden
-  skipped, `.git/`/`target/` skipped) and `globset` (path filter). Same
-  response contract as other tools: totals first (matches and file count),
-  grouped by group and by file with per-file counts, 8k default budget
-  clamped [1000, 32000], cursor v2 with result-set fingerprint
-  (`STALE_CURSOR` on changed results), JSONL logging and gain accounting.
-  Rationale: a literal/doc/config-text fallback and a disciplined replacement
-  for shell `rg` dumps; the semantic tools remain preferred for code
-  questions.
+- Diagnostics is deferred: pinned racli has no diagnostics RPC, and getting diagnostics would
+  require a full `cargo check`/`clippy` in the query path.
+- Not implemented: module-deps/expand/deps tools, multi-root daemon, crates.io publishing,
+  shell-command compression, and benchmark behavior beyond the navigation harness.
+- Classification limitation: `#[cfg(test)]` detection uses the tree-sitter AST (so strings/comments
+  are ignored), but combined predicates like `#[cfg(all(test, feature = "x"))]` or inline test
+  functions without `#[cfg(test)]` are not detected.
+- MCP support is intentionally limited to protocol `2026-07-28`; there is no legacy
+  `initialize`/`ping` compatibility layer.
 
-## Non-goals
+## License
 
-- Non-goals: module-deps/expand/deps tools, multi-root daemon, crates.io
-  publishing.
-- Not in this package: shell-command compression and `diagnostics`
-  (deferred pending a cheap warm racli API). The benchmark suite is
-  implemented under `bench/`.
-
-## Backend decisions and notes
-
-- All backends are libraries: racli via the pinned library client
-  (`racli = "=0.4.0"`, no CLI subprocess per query) and outline via
-  `ast-grep-outline/core/language = 0.51.4` in-process (no `ast-grep` CLI or
-  subprocess required). Root resolution and dependency queries use the
-  `cargo_metadata` crate (0.23.x) typed API.
-- Position targets: the API is 1-based; the library converts to LSP
-  0-based internally (`TargetSpec::Position` carries 0-based values, as
-  does `Client::find_definition/find_references/hover`).
-- `kind`/`glob` are accepted beside `target` (top level) or inside it;
-  for position targets they are accepted but have no filtering effect
-  (name-resolution filters only, as in racli).
-- The MCP frontend speaks MCP **2026-07-28** JSON-RPC directly over stdio
-  (`server/discover`, `tools/list`, `tools/call`, stateless per-request
-  `_meta`) rather than via an MCP SDK crate; there is no legacy `initialize`
-  or `ping` support. Tool-error content keeps the
-  `{"error":{code,message,hint}}` shape with `isError: true`.
-- `references` emits the declaration as a separate `definition:` header line
-  (never an item or part of `total`); earlier builds counted the declaration
-  header item and the declaration location in the total.
-- `definition` with `source=true` shows the numbered source *instead of*
-  the extracted hover signature; `hover` details are fetched via
-  `racli::definition_details`.
-- Outline output kinds are friendly names (`mod`, `trait`, `impl`, `type`,
-  `const`, `static`, `field`, `enumMember`, ...) mapped from
-  `ast_grep_outline::model::SymbolType`; earlier builds printed raw model
-  names (`module`, `interface`, `object`, `typeParameter`, `constant`,
-  `variable`).
-- Residual classification limitation: `#[cfg(test)]` detection uses the
-  tree-sitter AST, so text inside string literals and comments is ignored, but
-  a combined predicate such as `#[cfg(all(test, feature = "x"))]` or a test
-  helper without any test marker is still not detected.
+Apache-2.0. See [LICENSE](LICENSE).

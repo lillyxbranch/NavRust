@@ -611,8 +611,8 @@ mod tests {
                 entry: make_entry(
                     EntryRole::Item,
                     SymbolType::Struct,
-                    "Ledger",
-                    "pub struct Ledger",
+                    "Widget",
+                    "pub struct Widget",
                     2182,
                 ),
                 is_import: false,
@@ -626,20 +626,14 @@ mod tests {
                 entry: make_entry(
                     EntryRole::Item,
                     SymbolType::Object,
-                    "Ledger",
-                    "impl Ledger",
+                    "Widget",
+                    "impl Widget",
                     2219,
                 ),
                 is_import: false,
                 is_exported: false,
                 members: vec![OutlineMember {
-                    entry: make_entry(
-                        EntryRole::Member,
-                        SymbolType::Method,
-                        "apply_funding",
-                        "",
-                        3155,
-                    ),
+                    entry: make_entry(EntryRole::Member, SymbolType::Method, "render", "", 3155),
                     is_public: true,
                 }],
             },
@@ -649,13 +643,9 @@ mod tests {
             ..Default::default()
         };
         let out = render_outline_views("", &doc, "crates/a/src/lib.rs", &opts);
-        assert!(
-            out.iter().any(|l| l.contains("Ledger.apply_funding")),
-            "{:?}",
-            out
-        );
+        assert!(out.iter().any(|l| l.contains("Widget.render")), "{:?}", out);
         assert!(out.iter().any(|l| l.contains("L3156-3156")), "{:?}", out);
-        assert!(out.iter().any(|l| l.contains("Ledger.base")), "{:?}", out);
+        assert!(out.iter().any(|l| l.contains("Widget.base")), "{:?}", out);
 
         let d1 = render_outline_views(
             "",
@@ -668,7 +658,7 @@ mod tests {
         );
         assert!(
             d1.iter()
-                .any(|l| l.contains("struct Ledger") && l.contains("impl Ledger: 1 methods")),
+                .any(|l| l.contains("struct Widget") && l.contains("impl Widget: 1 methods")),
             "{:?}",
             d1
         );

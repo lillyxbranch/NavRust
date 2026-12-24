@@ -19,12 +19,12 @@ fn row(path: &str, line: u32, ch: u32, rendered: &str) -> LocationRow {
 #[test]
 fn references_dedup_and_declaration_counting() {
     let decl = LocationRow {
-        path: "crates/accounting/src/ledger/mod.rs".to_string(),
+        path: "crates/demo/src/widget/mod.rs".to_string(),
         start_line: 3155,
         start_char: 11,
         end_line: 3155,
         end_char: 24,
-        rendered: "crates/accounting/src/ledger/mod.rs:3156:12: pub fn apply_funding(".to_string(),
+        rendered: "crates/demo/src/widget/mod.rs:3156:12: pub fn render(".to_string(),
     };
     let declaration = DeclarationLocation {
         path: decl.path.clone(),
@@ -35,19 +35,19 @@ fn references_dedup_and_declaration_counting() {
         decl.clone(),
         decl.clone(), // duplicated declaration location
         row(
-            "crates/backtest/src/engine.rs",
+            "crates/sample/src/engine.rs",
             1129,
             17,
-            "crates/backtest/src/engine.rs:1130:18: .apply_funding(...)",
+            "crates/sample/src/engine.rs:1130:18: .render(...)",
         ),
     ];
     for i in 0..21u32 {
         rows.push(row(
-            "crates/backtest/tests/derivatives_contract.rs",
+            "crates/sample/tests/widget_contract.rs",
             600 + i,
             15,
             &format!(
-                "crates/backtest/tests/derivatives_contract.rs:{}:16: ledger.apply_funding(...)",
+                "crates/sample/tests/widget_contract.rs:{}:16: widget.render(...)",
                 601 + i
             ),
         ));
@@ -58,8 +58,7 @@ fn references_dedup_and_declaration_counting() {
     let asm = assemble_references(
         rows,
         &declaration,
-        "definition: crates/accounting/src/ledger/mod.rs:3156:12 Ledger::apply_funding [FUNCTION]"
-            .to_string(),
+        "definition: crates/demo/src/widget/mod.rs:3156:12 Widget::render [FUNCTION]".to_string(),
         |p, _line1| classify_group_with_globs(p, default_test_globs()),
     );
     assert_eq!(asm.total, 22);
@@ -75,13 +74,8 @@ fn references_dedup_and_declaration_counting() {
         21
     );
     assert!(asm.definition_header.starts_with("definition: "));
-    assert!(asm
-        .definition_header
-        .contains("Ledger::apply_funding [FUNCTION]"));
-    assert!(asm
-        .items
-        .iter()
-        .all(|i| !i.contains("pub fn apply_funding")));
+    assert!(asm.definition_header.contains("Widget::render [FUNCTION]"));
+    assert!(asm.items.iter().all(|i| !i.contains("pub fn render")));
     assert!(asm.items.iter().any(|i| i.contains("engine.rs:1130:18")));
     // every item is unique
     let mut uniq = asm.items.clone();

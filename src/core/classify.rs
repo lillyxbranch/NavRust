@@ -233,9 +233,9 @@ mod tests {
             classify_group_at_with_globs(p, line, ranges, default_test_globs())
         };
         assert_eq!(classify("crates/a/src/lib.rs"), "src");
-        assert_eq!(classify("crates/accounting/src/ledger/tests.rs"), "tests");
-        assert_eq!(classify("crates/backtest/tests/x.rs"), "tests");
-        assert_eq!(classify("crates/backtest/src/engine.rs"), "src");
+        assert_eq!(classify("crates/demo/src/widget/tests.rs"), "tests");
+        assert_eq!(classify("crates/sample/tests/x.rs"), "tests");
+        assert_eq!(classify("crates/sample/src/engine.rs"), "src");
         assert_eq!(classify("crates/bench/tests/y.rs"), "tests");
         assert_eq!(classify("crates/bench/src/main.rs"), "bench");
         assert_eq!(classify("crates/a/tests/it.rs"), "tests");
@@ -253,11 +253,11 @@ mod tests {
             end_line: 7770,
         }];
         assert_eq!(
-            classify_at("crates/backtest/src/engine.rs", 7701, &ranges),
+            classify_at("crates/sample/src/engine.rs", 7701, &ranges),
             "tests"
         );
         assert_eq!(
-            classify_at("crates/backtest/src/engine.rs", 1103, &ranges),
+            classify_at("crates/sample/src/engine.rs", 1103, &ranges),
             "src"
         );
         assert_eq!(

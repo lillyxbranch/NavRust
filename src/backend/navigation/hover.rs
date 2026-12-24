@@ -63,11 +63,11 @@ mod tests {
 
     #[test]
     fn hover_signature_extraction() {
-        let hover = "\n```rust\nexample_accounting::ledger::Ledger\n```\n\n```rust\npub fn apply_funding(&mut self, id: EventId) -> Result<i128, LedgerError>\n```\n\n---\n\ndocs here\n";
+        let hover = "\n```rust\nexample_crate::widget::Widget\n```\n\n```rust\npub fn render(&mut self, id: EventId) -> Result<i128, WidgetError>\n```\n\n---\n\ndocs here\n";
         let sig = extract_hover_signature(hover);
         assert_eq!(
             sig,
-            vec!["pub fn apply_funding(&mut self, id: EventId) -> Result<i128, LedgerError>"]
+            vec!["pub fn render(&mut self, id: EventId) -> Result<i128, WidgetError>"]
         );
     }
 

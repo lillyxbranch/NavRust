@@ -148,7 +148,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -205,7 +205,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -262,7 +262,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -324,7 +324,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -386,7 +386,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -401,7 +401,7 @@
       "name": "callees"
     },
     {
-      "description": "Implementations of a trait/type (racli find-implementations). If the name resolves to >1 distinct definition (e.g. trait Venue vs BacktestError::Venue) returns AMBIGUOUS unless kind/glob narrows it (kind accepts trait/INTERFACE, etc.). Grouped src/tests/bench/other with the fixed test-scope classifier; each line shows the impl location and the `impl Trait for Type` source text. Read-only, shaped text.",
+      "description": "Implementations of a trait/type (racli find-implementations). If the name resolves to >1 distinct definition (e.g. trait Renderer vs WidgetError::Renderer) returns AMBIGUOUS unless kind/glob narrows it (kind accepts trait/INTERFACE, etc.). Grouped src/tests/bench/other with the fixed test-scope classifier; each line shows the impl location and the `impl Trait for Type` source text. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -443,7 +443,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -514,7 +514,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -580,7 +580,7 @@
                 "type": "string"
               },
               "symbol": {
-                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "description": "Symbol name, optionally qualified, e.g. Widget::render",
                 "type": "string"
               }
             },
@@ -595,11 +595,11 @@
       "name": "impact"
     },
     {
-      "description": "Navigate nested Rust modules and responsibilities. Provide exactly one of crate (workspace crate name, e.g. example-accounting) or path (directory or .rs file); omit both for a workspace summary (one line per crate with src path and file/line counts). depth defaults to 2, clamped [1,6], and controls directory levels shown. Walks .rs files (skipping target/), summarizes each file with line count and top-level symbols/impl method counts from the in-process ast-grep outline, and marks test files/modules [tests]. Read-only, shaped text with cursor pagination.",
+      "description": "Navigate nested Rust modules and responsibilities. Provide exactly one of crate (workspace crate name, e.g. example-crate) or path (directory or .rs file); omit both for a workspace summary (one line per crate with src path and file/line counts). depth defaults to 2, clamped [1,6], and controls directory levels shown. Walks .rs files (skipping target/), summarizes each file with line count and top-level symbols/impl method counts from the in-process ast-grep outline, and marks test files/modules [tests]. Read-only, shaped text with cursor pagination.",
       "inputSchema": {
         "properties": {
           "crate": {
-            "description": "Workspace crate name (e.g. example-accounting); mutually exclusive with path",
+            "description": "Workspace crate name (e.g. example-crate); mutually exclusive with path",
             "type": "string"
           },
           "cursor": {
@@ -702,7 +702,7 @@
             "type": "boolean"
           },
           "glob": {
-            "description": "Optional glob filter on workspace-relative paths, e.g. crates/accounting/**/*.rs or *.md",
+            "description": "Optional glob filter on workspace-relative paths, e.g. crates/demo/**/*.rs or *.md",
             "type": "string"
           },
           "max_chars": {

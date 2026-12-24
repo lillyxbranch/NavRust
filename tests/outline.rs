@@ -9,24 +9,24 @@ use crate::secret::Thing;
 pub const MAX_POS: i64 = 10;
 const PRIVATE_LIMIT: i64 = 5;
 
-pub struct Ledger {
+pub struct Widget {
     pub total: i64,
     secret: i64,
 }
 
-impl Ledger {
+impl Widget {
     pub fn new() -> Self { Self { total: 0, secret: 0 } }
-    pub fn apply_funding(&mut self, amount: i64) -> i64 { self.total += amount; self.total }
+    pub fn render(&mut self, amount: i64) -> i64 { self.total += amount; self.total }
     fn secret_recalc(&mut self) { self.secret = 0; }
 }
 
 pub enum Mode { Fast, Slow }
 
-pub trait Venue {
+pub trait Renderer {
     fn submit(&mut self);
 }
 
-impl Venue for Ledger {
+impl Renderer for Widget {
     fn submit(&mut self) {}
 }
 
@@ -36,8 +36,8 @@ pub fn top_level(x: i64) -> i64 { x + 1 }
 #[allow(clippy::unwrap_used)]
 mod submission_tests {
     use super::*;
-    struct FaultVenue;
-    impl Venue for FaultVenue {
+    struct FaultRenderer;
+    impl Renderer for FaultRenderer {
         fn submit(&mut self) {}
     }
 }
@@ -63,15 +63,19 @@ fn outline_default_depth2_excludes_imports_and_tests_but_has_member_names() {
     assert!(!opts.imports);
     assert!(!opts.tests);
     let out = render_outline_at(fx.dir.path(), "fixture.rs", &opts).unwrap();
-    assert!(out.iter().any(|l| l.contains("struct Ledger")), "{:?}", out);
+    assert!(out.iter().any(|l| l.contains("struct Widget")), "{:?}", out);
     assert!(
         out.iter()
-            .any(|l| l.contains("Ledger.apply_funding") && l.contains("L")),
+            .any(|l| l.contains("Widget.render") && l.contains("L")),
         "{:?}",
         out
     );
     assert!(!out.iter().any(|l| l.contains("use std::fmt")), "{:?}", out);
-    assert!(!out.iter().any(|l| l.contains("FaultVenue")), "{:?}", out);
+    assert!(
+        !out.iter().any(|l| l.contains("FaultRenderer")),
+        "{:?}",
+        out
+    );
     assert!(
         !out.iter().any(|l| l.contains("submission_tests")),
         "{:?}",
@@ -79,7 +83,7 @@ fn outline_default_depth2_excludes_imports_and_tests_but_has_member_names() {
     );
     // depth 2 has member names but no signatures
     assert!(
-        !out.iter().any(|l| l.contains("pub fn apply_funding")),
+        !out.iter().any(|l| l.contains("pub fn render")),
         "{:?}",
         out
     );
@@ -93,15 +97,19 @@ fn outline_depth1_is_progressive_with_impl_summaries() {
         ..Default::default()
     };
     let out = render_outline_at(fx.dir.path(), "fixture.rs", &opts).unwrap();
-    let ledger = out
+    let widget = out
         .iter()
-        .find(|l| l.contains("struct Ledger"))
-        .unwrap_or_else(|| panic!("no Ledger line in {:?}", out));
+        .find(|l| l.contains("struct Widget"))
+        .unwrap_or_else(|| panic!("no Widget line in {:?}", out));
     assert!(
-        ledger.contains("impl Ledger: 4 methods"),
-        "ledger line: {ledger}"
+        widget.contains("impl Widget: 4 methods"),
+        "widget line: {widget}"
     );
-    assert!(out.iter().any(|l| l.contains("trait Venue")), "{:?}", out);
+    assert!(
+        out.iter().any(|l| l.contains("trait Renderer")),
+        "{:?}",
+        out
+    );
     assert!(
         out.iter().any(|l| l.starts_with("functions: 1")),
         "{:?}",
@@ -111,12 +119,16 @@ fn outline_depth1_is_progressive_with_impl_summaries() {
     // no individual top-level function/member lines, no import/test flood
     assert!(!out.iter().any(|l| l.contains("top_level")), "{:?}", out);
     assert!(
-        !out.iter().any(|l| l.contains("Ledger.apply_funding")),
+        !out.iter().any(|l| l.contains("Widget.render")),
         "{:?}",
         out
     );
     assert!(!out.iter().any(|l| l.contains("use std::fmt")), "{:?}", out);
-    assert!(!out.iter().any(|l| l.contains("FaultVenue")), "{:?}", out);
+    assert!(
+        !out.iter().any(|l| l.contains("FaultRenderer")),
+        "{:?}",
+        out
+    );
     // ranges always shown
     assert!(out.iter().all(|l| l.contains("L")), "{:?}", out);
 }
@@ -130,8 +142,8 @@ fn outline_depth3_adds_signatures() {
     };
     let out = render_outline_at(fx.dir.path(), "fixture.rs", &opts).unwrap();
     assert!(
-        out.iter().any(|l| l.contains("Ledger.apply_funding")
-            && l.contains("pub fn apply_funding(&mut self, amount: i64) -> i64")),
+        out.iter().any(|l| l.contains("Widget.render")
+            && l.contains("pub fn render(&mut self, amount: i64) -> i64")),
         "{:?}",
         out
     );
@@ -174,7 +186,7 @@ fn outline_imports_and_tests_toggles() {
         with_tests
     );
     assert!(
-        with_tests.iter().any(|l| l.contains("FaultVenue")),
+        with_tests.iter().any(|l| l.contains("FaultRenderer")),
         "{:?}",
         with_tests
     );
@@ -215,22 +227,22 @@ fn outline_visibility_filter_public_and_private() {
     )
     .unwrap();
     assert!(
-        public.iter().any(|l| l.contains("Ledger.apply_funding")),
+        public.iter().any(|l| l.contains("Widget.render")),
         "{:?}",
         public
     );
     assert!(
-        public.iter().any(|l| l.contains("Ledger.total")),
+        public.iter().any(|l| l.contains("Widget.total")),
         "{:?}",
         public
     );
     assert!(
-        !public.iter().any(|l| l.contains("Ledger.secret_recalc")),
+        !public.iter().any(|l| l.contains("Widget.secret_recalc")),
         "{:?}",
         public
     );
     assert!(
-        !public.iter().any(|l| l.contains("Ledger.secret ")),
+        !public.iter().any(|l| l.contains("Widget.secret ")),
         "{:?}",
         public
     );
@@ -251,22 +263,22 @@ fn outline_visibility_filter_public_and_private() {
     )
     .unwrap();
     assert!(
-        private.iter().any(|l| l.contains("Ledger.secret_recalc")),
+        private.iter().any(|l| l.contains("Widget.secret_recalc")),
         "{:?}",
         private
     );
     assert!(
-        private.iter().any(|l| l.contains("Ledger.secret ")),
+        private.iter().any(|l| l.contains("Widget.secret ")),
         "{:?}",
         private
     );
     assert!(
-        !private.iter().any(|l| l.contains("Ledger.apply_funding")),
+        !private.iter().any(|l| l.contains("Widget.render")),
         "{:?}",
         private
     );
     assert!(
-        !private.iter().any(|l| l.contains("Ledger.total")),
+        !private.iter().any(|l| l.contains("Widget.total")),
         "{:?}",
         private
     );
@@ -291,17 +303,17 @@ fn outline_kind_and_pattern_filters() {
     )
     .unwrap();
     assert!(
-        structs.iter().any(|l| l.contains("struct Ledger")),
+        structs.iter().any(|l| l.contains("struct Widget")),
         "{:?}",
         structs
     );
     assert!(
-        structs.iter().any(|l| l.contains("Ledger.total")),
+        structs.iter().any(|l| l.contains("Widget.total")),
         "{:?}",
         structs
     );
     assert!(
-        !structs.iter().any(|l| l.contains("trait Venue")),
+        !structs.iter().any(|l| l.contains("trait Renderer")),
         "{:?}",
         structs
     );
@@ -317,12 +329,12 @@ fn outline_kind_and_pattern_filters() {
     )
     .unwrap();
     assert!(
-        methods.iter().any(|l| l.contains("Ledger.apply_funding")),
+        methods.iter().any(|l| l.contains("Widget.render")),
         "{:?}",
         methods
     );
     assert!(
-        !methods.iter().any(|l| l.contains("struct Ledger")),
+        !methods.iter().any(|l| l.contains("struct Widget")),
         "{:?}",
         methods
     );
@@ -331,9 +343,9 @@ fn outline_kind_and_pattern_filters() {
         "{:?}",
         methods
     );
-    // trait Venue stays as a container because it declares `submit`, a method
+    // trait Renderer stays as a container because it declares `submit`, a method
     assert!(
-        methods.iter().any(|l| l.contains("Venue.submit")),
+        methods.iter().any(|l| l.contains("Renderer.submit")),
         "{:?}",
         methods
     );
@@ -343,19 +355,19 @@ fn outline_kind_and_pattern_filters() {
         "fixture.rs",
         &OutlineOptions {
             depth: 2,
-            pattern: Some(regex::Regex::new("^apply_funding$").unwrap()),
+            pattern: Some(regex::Regex::new("^render$").unwrap()),
             ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(pattern.len(), 2, "{:?}", pattern);
     assert!(
-        pattern.iter().any(|l| l.contains("Ledger.apply_funding")),
+        pattern.iter().any(|l| l.contains("Widget.render")),
         "{:?}",
         pattern
     );
     assert!(
-        pattern.iter().any(|l| l.contains("impl Ledger")),
+        pattern.iter().any(|l| l.contains("impl Widget")),
         "{:?}",
         pattern
     );
@@ -371,7 +383,7 @@ fn outline_kind_and_pattern_filters() {
     )
     .unwrap();
     assert!(
-        bad.iter().any(|l| l.contains("impl Ledger: 4 methods")),
+        bad.iter().any(|l| l.contains("impl Widget: 4 methods")),
         "{:?}",
         bad
     );

@@ -7,17 +7,17 @@ use navrust::core::*;
 #[test]
 fn classifier_table() {
     let cases = [
-        ("crates/accounting/src/ledger/tests.rs", "tests"),
-        ("crates/backtest/tests/x.rs", "tests"),
-        ("crates/backtest/src/engine.rs", "src"),
+        ("crates/demo/src/widget/tests.rs", "tests"),
+        ("crates/sample/tests/x.rs", "tests"),
+        ("crates/sample/src/engine.rs", "src"),
         ("crates/bench/tests/y.rs", "tests"),
         ("src/lib.rs", "src"),
-        ("crates/accounting/src/ledger/mod.rs", "src"),
+        ("crates/demo/src/widget/mod.rs", "src"),
         ("src/test_helpers.rs", "tests"),
         ("src/foo_test.rs", "tests"),
         ("src/foo_tests.rs", "tests"),
         ("crates/bench/src/main.rs", "bench"),
-        ("crates/backtest/benches/alloc.rs", "bench"),
+        ("crates/sample/benches/alloc.rs", "bench"),
         ("examples/demo/main.rs", "other"),
         ("build.rs", "other"),
     ];
@@ -31,11 +31,11 @@ fn classifier_table() {
         end_line: 7890,
     }];
     assert_eq!(
-        classify_group_at_with_globs("crates/backtest/src/engine.rs", 7701, &ranges, defaults),
+        classify_group_at_with_globs("crates/sample/src/engine.rs", 7701, &ranges, defaults),
         "tests"
     );
     assert_eq!(
-        classify_group_at_with_globs("crates/backtest/src/engine.rs", 2261, &ranges, defaults),
+        classify_group_at_with_globs("crates/sample/src/engine.rs", 2261, &ranges, defaults),
         "src"
     );
     assert_eq!(
@@ -59,8 +59,8 @@ fn test_ranges_detect_cfg_test_and_named_modules() {
     reason = "tests fail loudly"
 )]
 mod submission_tests {
-    struct FaultVenue;
-    impl Venue for FaultVenue {}
+    struct FaultRenderer;
+    impl Renderer for FaultRenderer {}
 }
 
 mod integration_tests {
@@ -77,7 +77,7 @@ fn helper_only_in_tests() {}"#;
     assert!(!cfg.contains(&0), "{:?}", cfg);
 
     let ranges = test_ranges_from_source(source).unwrap();
-    // FaultVenue impl is line 10; helper inside integration_tests is line 14;
+    // FaultRenderer impl is line 10; helper inside integration_tests is line 14;
     // helper_only_in_tests is line 18.
     assert!(ranges.iter().any(|r| r.contains(10)), "{:?}", ranges);
     assert!(ranges.iter().any(|r| r.contains(14)), "{:?}", ranges);

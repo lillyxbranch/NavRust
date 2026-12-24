@@ -220,9 +220,8 @@ mod tests {
 
     #[test]
     fn parse_target_validates_symbol_position_and_fields() {
-        let (t, k, g) =
-            parse_target(&json!({"target":{"symbol":"Ledger::apply_funding"}})).unwrap();
-        assert_eq!(t, Target::Symbol("Ledger::apply_funding".into()));
+        let (t, k, g) = parse_target(&json!({"target":{"symbol":"Widget::render"}})).unwrap();
+        assert_eq!(t, Target::Symbol("Widget::render".into()));
         assert!(k.is_none() && g.is_none());
         let (t2, k2, _) = parse_target(
             &json!({"target":{"path":"a.rs","line":3156,"character":12},"kind":"struct"}),

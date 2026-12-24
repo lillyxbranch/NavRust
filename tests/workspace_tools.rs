@@ -10,22 +10,22 @@ fn module_tree_renders_temp_multi_file_fixture() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
     let src = dir.join("src");
-    std::fs::create_dir_all(src.join("ledger")).unwrap();
+    std::fs::create_dir_all(src.join("widget")).unwrap();
     std::fs::write(
         src.join("lib.rs"),
-        "mod ledger;\npub mod helper;\npub fn top_level() -> i64 { 1 }\n",
+        "mod widget;\npub mod helper;\npub fn top_level() -> i64 { 1 }\n",
     )
     .unwrap();
     std::fs::write(src.join("helper.rs"), "pub fn helper() {}\n").unwrap();
     std::fs::write(
-        src.join("ledger/mod.rs"),
-        r#"pub struct Ledger {
+        src.join("widget/mod.rs"),
+        r#"pub struct Widget {
     pub total: i64,
 }
 
-impl Ledger {
+impl Widget {
     pub fn new() -> Self { Self { total: 0 } }
-    pub fn apply_funding(&mut self, amount: i64) {
+    pub fn render(&mut self, amount: i64) {
         self.total += amount;
     }
 }
@@ -39,8 +39,8 @@ mod tests {
     )
     .unwrap();
     std::fs::write(
-        src.join("ledger/tests.rs"),
-        "#[test]\nfn ledger_test() {}\n",
+        src.join("widget/tests.rs"),
+        "#[test]\nfn widget_test() {}\n",
     )
     .unwrap();
 
@@ -48,34 +48,34 @@ mod tests {
     let d1 = render_module_tree_at(&dir, "src", 1).unwrap();
     assert!(d1[0].starts_with("path src (4 files,"), "{:?}", d1);
     assert!(
-        d1.iter().any(|l| l.contains("ledger/ (2 files,")),
+        d1.iter().any(|l| l.contains("widget/ (2 files,")),
         "{:?}",
         d1
     );
     assert!(!d1.iter().any(|l| l.contains("mod.rs")), "{:?}", d1);
 
-    // depth 2 descends into ledger/, mod.rs summary includes Ledger + impl summary,
+    // depth 2 descends into widget/, mod.rs summary includes Widget + impl summary,
     // tests.rs is marked [tests]
     let d2 = render_module_tree_at(&dir, "src", 2).unwrap();
     let joined = d2.join("\n");
     assert!(
-        joined.contains("ledger/ (2 files,"),
+        joined.contains("widget/ (2 files,"),
         "{}\n{}",
         d2[0],
         joined
     );
     let modline = d2.iter().find(|l| l.contains("mod.rs")).unwrap();
-    assert!(modline.contains("Ledger struct"), "{}", modline);
-    assert!(modline.contains("impl Ledger: 2 methods"), "{}", modline);
+    assert!(modline.contains("Widget struct"), "{}", modline);
+    assert!(modline.contains("impl Widget: 2 methods"), "{}", modline);
     assert!(modline.contains("tests mod [tests]"), "{}", modline);
     let testline = d2.iter().find(|l| l.contains("tests.rs")).unwrap();
     assert!(testline.contains("[tests]"), "{}", testline);
 
     // single-file path mode
-    let file = render_module_tree_at(&dir, "src/ledger/mod.rs", 2).unwrap();
+    let file = render_module_tree_at(&dir, "src/widget/mod.rs", 2).unwrap();
     assert_eq!(file.len(), 1);
-    assert!(file[0].contains("Ledger struct"));
-    assert!(file[0].contains("impl Ledger: 2 methods"));
+    assert!(file[0].contains("Widget struct"));
+    assert!(file[0].contains("impl Widget: 2 methods"));
 }
 
 #[test]
@@ -152,17 +152,17 @@ fn diff_context_hunk_to_symbol_mapping_over_temp_git_repo() {
     let file = repo.join("src/lib.rs");
     std::fs::write(
         &file,
-        r#"pub struct Ledger { pub total: i64 }
-impl Ledger {
-    pub fn apply_funding(&mut self, amount: i64) -> i64 {
+        r#"pub struct Widget { pub total: i64 }
+impl Widget {
+    pub fn render(&mut self, amount: i64) -> i64 {
         self.total += amount;
         self.total
     }
     pub fn other(&self) -> i64 { self.total }
 }
 pub fn caller() -> i64 {
-    let mut l = Ledger { total: 0 };
-    l.apply_funding(1)
+    let mut l = Widget { total: 0 };
+    l.render(1)
 }
 "#,
     )
@@ -173,7 +173,7 @@ pub fn caller() -> i64 {
     common::run_git(&repo, &["add", "src/lib.rs"]);
     common::run_git(&repo, &["commit", "-q", "-m", "initial"]);
 
-    // modify inside apply_funding
+    // modify inside render
     let new_source = std::fs::read_to_string(&file).unwrap().replace(
         "        self.total += amount;\n",
         "        self.total += amount;\n        let _debug = self.total;\n",
@@ -193,20 +193,20 @@ pub fn caller() -> i64 {
     assert!(
         spans
             .iter()
-            .any(|s| s.name == "Ledger" && s.kind == "STRUCT"),
+            .any(|s| s.name == "Widget" && s.kind == "STRUCT"),
         "{:?}",
         spans
     );
     assert!(
         spans
             .iter()
-            .any(|s| s.name == "Ledger::apply_funding" && s.kind == "METHOD"),
+            .any(|s| s.name == "Widget::render" && s.kind == "METHOD"),
         "{:?}",
         spans
     );
     let mapped = map_changed_hunks_to_symbols(&spans, &hunks);
     assert_eq!(mapped.len(), 1, "{:?}", mapped);
-    assert_eq!(mapped[0].name, "Ledger::apply_funding");
+    assert_eq!(mapped[0].name, "Widget::render");
     assert_eq!(mapped[0].kind, "METHOD");
 
     // untracked .rs file is reported
