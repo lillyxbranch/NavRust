@@ -161,6 +161,20 @@ fn wait_for_detached(
     }
 }
 
+/// Hand the live detached daemon child to a background thread so a long-lived
+/// parent (e.g. the MCP frontend) reaps it when it exits instead of leaving a
+/// zombie. Short-lived CLI parents exit immediately and are not blocked.
+fn reap_detached_child(mut child: std::process::Child) {
+    let spawned = std::thread::Builder::new()
+        .name("navrust-daemon-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    if spawned.is_err() {
+        // Dropping the closure dropped the child, matching the old behavior.
+    }
+}
+
 /// Spawn the current executable as a detached `serve` in a new session, with
 /// output appended to `<state_dir>/daemon.log`, and wait until the socket
 /// answers a handshake.
@@ -180,6 +194,7 @@ pub fn start_detached_with_config(
     let mut child = spawn_detached_child(&root, log, log_err)?;
     let pid = child.id();
     wait_for_detached(&root, config, &socket, &log_path, pid, &mut child)?;
+    reap_detached_child(child);
     Ok(DetachedStartInfo {
         root,
         socket,

@@ -24,7 +24,7 @@
             "type": "boolean"
           },
           "kind": {
-            "description": "Optional comma-separated kind filter: struct, enum, trait, impl, function, method, type, const, static, mod, field, enumMember (aliases such as interface/object/constant/module accepted)",
+            "description": "Optional comma-separated kind filter: struct, enum, trait, impl, function, method, type, const, static, mod, field, enumMember (aliases such as interface/object/constant/module accepted). Applies to both items and members; when a container itself matches, all its members are kept (e.g. kind: \"enum,impl\" still lists the enum's enumMember members); otherwise only matching members are kept.",
             "type": "string"
           },
           "max_chars": {
@@ -36,7 +36,7 @@
             "type": "string"
           },
           "pattern": {
-            "description": "Optional regex over item/member names",
+            "description": "Optional regex over item and member names; when a container itself matches, all its members are kept; otherwise only matching members are kept",
             "type": "string"
           },
           "tests": {

@@ -4,7 +4,9 @@ use crate::core::NavError;
 use crate::logline;
 use racli::backend_status::BackendStatus;
 use racli::client::{Client, ClientError};
+use std::io::Write;
 use std::time::Duration;
+use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command as TCommand};
 
 enum ReadyState {
@@ -19,10 +21,15 @@ impl BackendState {
             .current_dir(&self.root)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(false);
         match cmd.spawn() {
-            Ok(c) => Some(c),
+            Ok(mut c) => {
+                if let Some(stderr) = c.stderr.take() {
+                    tokio::spawn(forward_racli_stderr(stderr));
+                }
+                Some(c)
+            }
             Err(e) => {
                 logline!("[navrust] failed to spawn racli server: {e}");
                 None
@@ -197,6 +204,32 @@ impl BackendState {
     }
 }
 
+pub(crate) fn should_forward_racli_stderr_line(line: &str) -> bool {
+    !line
+        .trim_end()
+        .ends_with("WARN notify error: No path was found.")
+}
+
+async fn forward_racli_stderr(stderr: tokio::process::ChildStderr) {
+    let mut reader = tokio::io::BufReader::new(stderr);
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if !should_forward_racli_stderr_line(&String::from_utf8_lossy(&buf)) {
+                    continue;
+                }
+                let stderr = std::io::stderr();
+                let mut lock = stderr.lock();
+                let _ = lock.write_all(&buf);
+                let _ = lock.flush();
+            }
+        }
+    }
+}
+
 pub(crate) fn map_rpc_error(e: &ClientError) -> NavError {
     if let ClientError::Status(status) = e {
         if status.code() == tonic::Code::Internal && is_invalid_position_error(status.message()) {
@@ -215,9 +248,28 @@ fn snippet(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::map_rpc_error;
+    use super::{map_rpc_error, should_forward_racli_stderr_line};
     use crate::core::{CODE_BACKEND_FAILED, CODE_INVALID_TARGET};
     use racli::client::ClientError;
+
+    #[test]
+    fn racli_stderr_filter_drops_only_benign_notify_noise() {
+        assert!(!should_forward_racli_stderr_line(
+            "2026-12-25T02:46:26.859228263+05:30  WARN notify error: No path was found."
+        ));
+        assert!(!should_forward_racli_stderr_line(
+            "WARN notify error: No path was found.\n"
+        ));
+        assert!(should_forward_racli_stderr_line(
+            "2026-12-25T02:46:26+05:30  WARN notify error: No path was found. about [/tmp/x]"
+        ));
+        assert!(should_forward_racli_stderr_line(
+            "2026-12-25T02:46:26+05:30 ERROR notify error: No path was found."
+        ));
+        assert!(should_forward_racli_stderr_line(
+            "2026-12-25T02:46:26+05:30  WARN something else"
+        ));
+    }
 
     #[test]
     fn invalid_offset_status_maps_to_invalid_target() {

@@ -38,7 +38,7 @@ cargo build --release --locked
 cargo install --path . --locked
 ```
 
-This installs `navrust` (version from `Cargo.toml`, currently `0.1.1`). `navrust --help` prints the
+This installs `navrust` (version from `Cargo.toml`, currently `0.1.2`). `navrust --help` prints the
 usage summary and exits 0.
 
 ## Quick start
@@ -225,7 +225,7 @@ Every request must carry `params._meta` with:
 Missing or malformed required fields return JSON-RPC `-32602`. An unsupported version returns
 `-32022` (`UnsupportedProtocolVersionError`) with `error.data = {"supported": ["2026-07-28"],
 "requested": "<client value>"}`. Every result includes `_meta["io.modelcontextprotocol/serverInfo"]
-= {"name": "navrust", "version": "0.1.1"}`.
+= {"name": "navrust", "version": "0.1.2"}`.
 
 - **`server/discover`** returns `resultType: "complete"`, `supportedVersions: ["2026-07-28"]`,
   `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`, `instructions` (from
@@ -285,15 +285,19 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
      when themselves or a retained member matches.
    - `kind` (CSV of `struct, enum, trait, impl, function, method, type, const, static, mod, field,
      enumMember`; aliases `interface`, `object`, `constant`, `typeParameter`, `variable`, `module`
-     accepted) and `pattern` (regex over item/member names; a matching container keeps all members,
-     otherwise only matching members are kept). Output kind names are friendly names (`mod`,
-     `trait`, `impl`, `type`, `const`, `static`, `field`, `enumMember`, ...), mapped from
-     `ast_grep_outline::model::SymbolType`. Ranges are always `L<start>-<end>`.
+     accepted) and `pattern` (regex over item/member names) both apply to items and members. When a
+     container itself matches `kind` or `pattern`, all of its members are kept (so `kind:
+     "enum,impl"` still lists the enum's `enumMember` members); otherwise only matching members are
+     kept. Output kind names are friendly names (`mod`, `trait`, `impl`, `type`, `const`, `static`,
+     `field`, `enumMember`, ...), mapped from `ast_grep_outline::model::SymbolType`. Ranges are
+     always `L<start>-<end>`.
 2. **`symbol_search(query, scope?, max_chars?, cursor?)`** — workspace symbol search; `scope`
    `"workspace"` (default) or `"workspace-and-dependencies"`. One line per symbol: `name [KIND]
    path:line:col`; duplicates removed.
 3. **`definition(target, hover=true, source=false, kind?, glob?, max_chars?, cursor?)`** — resolved
-   definitions (`find_definition`). `hover` extracts signature text from hover markdown;
+   definitions (`find_definition`). Symbol targets resolve through re-exports to the underlying
+   definition; the re-export site is not reported separately. `hover` extracts signature text from
+   hover markdown;
    `source=true` shows the complete numbered source instead, one output line per item, paginated
    losslessly (oversized single lines emitted whole; source SHA-256 in the fingerprint). `total`
    counts numbered source lines only; the location header is a separate header line.
@@ -482,7 +486,7 @@ cargo test --locked
 cargo install --path . --locked
 ```
 
-`cargo test --locked` currently runs **135 tests**: 44 library unit, 5 main-binary unit, 86
+`cargo test --locked` currently runs **137 tests**: 45 library unit, 5 main-binary unit, 87
 integration and 0 doc tests. Install `protoc` before building (see [Requirements](#requirements)).
 
 ## Limitations and non-goals

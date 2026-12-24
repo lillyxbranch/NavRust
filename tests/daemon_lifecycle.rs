@@ -111,13 +111,14 @@ fn tool_call(id: i64, tool: &str, args: Value) -> Value {
     )
 }
 
-fn wait_pid_gone(pid: u32) {
+fn wait_proc_gone(pid: u32) -> bool {
     for _ in 0..100 {
         if !Path::new(&format!("/proc/{pid}")).exists() {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    false
 }
 
 #[test]
@@ -176,7 +177,7 @@ fn serve_detach_status_stop_roundtrip() {
     assert!(String::from_utf8_lossy(&stop.stdout).contains("daemon stopped"));
     assert!(!s.socket.exists());
     assert!(!s.pid_path.exists());
-    wait_pid_gone(pid);
+    assert!(wait_proc_gone(pid));
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
 
     // Stopping when nothing is running reports not running.
@@ -225,7 +226,7 @@ fn daemon_start_status_stop_roundtrip() {
     assert_eq!(stop.status.code(), Some(0));
     assert!(!s.socket.exists());
     assert!(!s.pid_path.exists());
-    wait_pid_gone(pid);
+    assert!(wait_proc_gone(pid));
 }
 
 #[test]
@@ -280,6 +281,63 @@ fn mcp_auto_starts_daemon_once_for_parallel_calls_and_succeeds() {
     let stop = s.run(&["daemon", "stop"]);
     assert_eq!(stop.status.code(), Some(0));
     assert!(!s.socket.exists());
+}
+
+#[test]
+fn mcp_auto_started_daemon_is_reaped_while_mcp_stays_alive() {
+    let s = Scratch::new();
+    let _guard = KillGuard(s.pid_path.clone());
+
+    let mut child = s
+        .mcp(None)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    writeln!(
+        stdin,
+        "{}",
+        tool_call(1, "text_search", json!({"query": "needle"}))
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    assert!(reader.read_line(&mut line).unwrap() > 0);
+    let resp: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+
+    let pid: u32 = std::fs::read_to_string(&s.pid_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(Path::new(&format!("/proc/{pid}")).exists());
+
+    let stop = s.run(&["daemon", "stop"]);
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr)
+    );
+
+    // The MCP frontend is still alive; the reaper thread must reap the daemon
+    // so /proc/<pid> disappears instead of remaining as a zombie.
+    assert!(
+        wait_proc_gone(pid),
+        "daemon pid {pid} remained after stop while MCP was alive"
+    );
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
 }
 
 #[test]
