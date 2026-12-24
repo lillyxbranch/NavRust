@@ -5,7 +5,8 @@ use crate::backend::{
 };
 use crate::core::{
     fingerprint_locations, get_cursor_arg, normalize_symbol_kind, parse_target, query_hash,
-    shape_page, NResult, NavError, OversizePolicy, ShapeRequest, Target, GROUP_ORDER,
+    shape_page, NResult, NavError, OversizePolicy, ShapeRequest, Target, CODE_NOT_FOUND,
+    GROUP_ORDER,
 };
 use racli::client::Client;
 use racli::symbol::Target as RacliTarget;
@@ -92,6 +93,19 @@ fn group_implementation_rows(rows: &[LocationRow], groups_by_row: &[&'static str
     (items, groups, group_summary, tuples)
 }
 
+pub(crate) fn empty_implementations_error(target: &Target) -> NavError {
+    let message = format!("no implementations found for {}", target.summary());
+    let hint = match target {
+        Target::Position { .. } => {
+            "the position must point at the type/trait identifier (check 1-based line/character), or use a symbol target"
+        }
+        Target::Symbol(_) => {
+            "kind/glob filter the resolved symbol definition, not returned implementations; omit or adjust them"
+        }
+    };
+    NavError::new(CODE_NOT_FOUND, message, hint)
+}
+
 pub(crate) async fn tool_implementations(
     state: &BackendState,
     ctx: &mut Ctx,
@@ -110,10 +124,7 @@ pub(crate) async fn tool_implementations(
     let t = &resolved[0];
     let deduped = fetch_implementation_rows(state, ctx, t).await?;
     if deduped.is_empty() {
-        return Err(NavError::not_found(format!(
-            "no implementations found for {}",
-            target.summary()
-        )));
+        return Err(empty_implementations_error(&target));
     }
     let groups_by_row = classify_implementation_rows(state, &deduped).await;
     let (items, groups, group_summary, tuples) =
@@ -136,4 +147,34 @@ pub(crate) async fn tool_implementations(
         oversize: OversizePolicy::TruncateItem,
     })?;
     Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_implementations_error;
+    use crate::core::{Target, CODE_NOT_FOUND};
+
+    #[test]
+    fn empty_implementations_hints_differ_by_target_form() {
+        let position = empty_implementations_error(&Target::Position {
+            path: "src/lib.rs".to_string(),
+            line: 3,
+            character: 5,
+        });
+        assert_eq!(position.code, CODE_NOT_FOUND);
+        assert!(position.message.contains("src/lib.rs:3"));
+        assert!(position
+            .hint
+            .contains("position must point at the type/trait identifier"));
+        assert!(position.hint.contains("1-based line/character"));
+        assert!(position.hint.contains("symbol target"));
+
+        let symbol = empty_implementations_error(&Target::Symbol("Renderer".to_string()));
+        assert_eq!(symbol.code, CODE_NOT_FOUND);
+        assert!(symbol.message.contains("Renderer"));
+        assert!(symbol
+            .hint
+            .contains("kind/glob filter the resolved symbol definition"));
+        assert!(symbol.hint.contains("not returned implementations"));
+    }
 }

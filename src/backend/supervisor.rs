@@ -1,3 +1,4 @@
+use super::resolve::{invalid_position_error, is_invalid_position_error};
 use super::{timeout_error, BackendPhase, BackendState, Ctx, NResult};
 use crate::core::NavError;
 use crate::logline;
@@ -143,7 +144,7 @@ impl BackendState {
         let transient = matches!(e, ClientError::Transport(_))
             || matches!(&e, ClientError::Status(s) if s.code() == tonic::Code::Unavailable);
         if !transient || ctx.restarted {
-            return Err(NavError::backend_failed(format!("racli rpc failed: {e}")));
+            return Err(map_rpc_error(&e));
         }
         ctx.restarted = true;
         logline!("[navrust] racli rpc unavailable ({e}); restarting server once");
@@ -196,6 +197,59 @@ impl BackendState {
     }
 }
 
+pub(crate) fn map_rpc_error(e: &ClientError) -> NavError {
+    if let ClientError::Status(status) = e {
+        if status.code() == tonic::Code::Internal && is_invalid_position_error(status.message()) {
+            return invalid_position_error(status.message());
+        }
+    }
+    NavError::backend_failed(format!(
+        "racli rpc failed: {}",
+        snippet(&e.to_string(), 400)
+    ))
+}
+
 fn snippet(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_rpc_error;
+    use crate::core::{CODE_BACKEND_FAILED, CODE_INVALID_TARGET};
+    use racli::client::ClientError;
+
+    #[test]
+    fn invalid_offset_status_maps_to_invalid_target() {
+        let status = tonic::Status::internal(
+            "jsonrpsee error: ErrorObject { code: InternalError, message: \"Invalid offset LineCol { line: 999998, col: 0 } (line index length: 303606)\", data: None }",
+        );
+        let err = map_rpc_error(&ClientError::Status(status));
+        assert_eq!(err.code, CODE_INVALID_TARGET);
+        assert!(err.message.starts_with("position is out of range: "));
+        assert!(err.message.contains("Invalid offset"));
+        assert!(!err.message.to_lowercase().contains("jsonrpsee"));
+        assert!(!err.message.to_lowercase().contains("errorobject"));
+        assert!(err.hint.contains("symbol target"));
+    }
+
+    #[test]
+    fn invalid_position_status_is_detected_case_insensitively() {
+        for msg in ["Invalid Position at line 4", "LINE INDEX LENGTH: 10"] {
+            let err = map_rpc_error(&ClientError::Status(tonic::Status::internal(msg)));
+            assert_eq!(err.code, CODE_INVALID_TARGET);
+        }
+    }
+
+    #[test]
+    fn generic_rpc_error_is_bounded() {
+        let status = tonic::Status::internal(format!("backend exploded: {}", "y".repeat(900)));
+        let err = map_rpc_error(&ClientError::Status(status));
+        assert_eq!(err.code, CODE_BACKEND_FAILED);
+        assert!(err.message.starts_with("racli rpc failed: "));
+        assert_eq!(
+            err.message.chars().count(),
+            "racli rpc failed: ".len() + 400
+        );
+    }
 }

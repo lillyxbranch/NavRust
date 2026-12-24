@@ -34,7 +34,7 @@ pub use context::{
 pub(crate) use dependencies::tool_dependencies;
 pub use dependencies::{compute_dep_path, render_dep_summary, DepGraph, DepPath};
 pub use diff::collect_diff_entries_local;
-pub(crate) use diff::{collect_diff_entries, tool_diff_context};
+pub(crate) use diff::{collect_diff_entries, has_unmapped_entries, tool_diff_context};
 pub use diff::{
     git_diff_hunks, git_untracked_rs, lsp_kind_for_symbol_type, map_changed_hunks_to_symbols,
     outline_symbol_spans_from_source, parse_git_diff_u0, parse_hunk_new_range, unquote_git_path,

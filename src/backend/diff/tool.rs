@@ -1,5 +1,6 @@
 use super::entries::{
-    assemble_diff_entries, enrich_diff_callers, DiffCallerInfo, DiffEntry, HunksByPath,
+    assemble_diff_entries, enrich_diff_callers, has_unmapped_entries, DiffCallerInfo, DiffEntry,
+    HunksByPath,
 };
 use super::git::{git_diff_hunks, git_untracked_rs, path_matches_filters};
 use crate::backend::{
@@ -219,13 +220,22 @@ fn render_diff_items(entries: &[DiffEntry]) -> (Vec<String>, usize) {
     (items, changed_symbol_count)
 }
 
-fn diff_headers(base: &str, path_filters: &[String], changed_symbol_count: usize) -> Vec<String> {
+fn diff_headers(
+    base: &str,
+    path_filters: &[String],
+    changed_symbol_count: usize,
+    has_unmapped: bool,
+) -> Vec<String> {
     let mut headers = vec![
         format!("diff_context: base {}", base),
         format!("changed_symbols: {}", changed_symbol_count),
     ];
     if !path_filters.is_empty() {
         headers.push(format!("paths: {}", path_filters.join(", ")));
+    }
+    if has_unmapped {
+        headers
+            .push("note: <unmapped> [NONE] = changed lines outside any outline symbol".to_string());
     }
     headers
 }
@@ -252,7 +262,8 @@ pub(crate) async fn tool_diff_context(
     let normalized = json!({"base": q.base, "paths": q.path_filters});
     let qh = query_hash("diff_context", &normalized);
     let fp = fingerprint_lines(&items);
-    let headers = diff_headers(&q.base, &q.path_filters, changed_symbol_count);
+    let has_unmapped = has_unmapped_entries(&entries);
+    let headers = diff_headers(&q.base, &q.path_filters, changed_symbol_count, has_unmapped);
     let page = shape_page(ShapeRequest {
         items: &items,
         item_groups: None,
@@ -265,4 +276,42 @@ pub(crate) async fn tool_diff_context(
         oversize: OversizePolicy::TruncateItem,
     })?;
     Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{diff_headers, has_unmapped_entries};
+    use crate::backend::DiffEntry;
+
+    const UNMAPPED_NOTE: &str =
+        "note: <unmapped> [NONE] = changed lines outside any outline symbol";
+
+    #[test]
+    fn unmapped_note_only_when_unmapped_entry_present() {
+        let unmapped = vec![DiffEntry::Special {
+            path: "src/lib.rs".to_string(),
+            line_text: "src/lib.rs:1-2 <unmapped> [NONE]".to_string(),
+        }];
+        assert!(has_unmapped_entries(&unmapped));
+        let headers = diff_headers("HEAD", &[], 0, true);
+        assert_eq!(headers[0], "diff_context: base HEAD");
+        assert_eq!(headers[1], "changed_symbols: 0");
+        assert_eq!(headers[2], UNMAPPED_NOTE);
+
+        let mapped = vec![DiffEntry::Special {
+            path: "src/lib.rs".to_string(),
+            line_text: "src/lib.rs [deleted or unreadable]".to_string(),
+        }];
+        assert!(!has_unmapped_entries(&mapped));
+        let clean = diff_headers("main", &["src".to_string()], 1, false);
+        assert_eq!(
+            clean,
+            vec![
+                "diff_context: base main".to_string(),
+                "changed_symbols: 1".to_string(),
+                "paths: src".to_string(),
+            ]
+        );
+        assert!(!clean.iter().any(|h| h == UNMAPPED_NOTE));
+    }
 }

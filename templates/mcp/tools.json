@@ -103,7 +103,8 @@
             "type": "string"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "hover": {
             "default": true,
@@ -111,7 +112,8 @@
             "type": "boolean"
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
@@ -123,7 +125,7 @@
             "type": "boolean"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -131,11 +133,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {
@@ -170,17 +172,19 @@
             "type": "string"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
             "type": "integer"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -188,11 +192,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {
@@ -227,17 +231,19 @@
             "type": "string"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
             "type": "integer"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -245,11 +251,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {
@@ -289,17 +295,19 @@
             "type": "integer"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
             "type": "integer"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -307,11 +315,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {
@@ -351,17 +359,19 @@
             "type": "integer"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
             "type": "integer"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -369,11 +379,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {
@@ -408,17 +418,19 @@
             "type": "string"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
             "type": "integer"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -426,11 +438,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {
@@ -545,17 +557,19 @@
             "type": "integer"
           },
           "glob": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees."
           },
           "max_chars": {
             "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
             "type": "integer"
           },
           "target": {
-            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob (top-level or inside target) filter the resolved symbol definition, not returned references/callers/callees/implementations/impact sites. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
             "properties": {
               "character": {
                 "description": "1-based character column (position form)",
@@ -563,11 +577,11 @@
                 "type": "integer"
               },
               "glob": {
-                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "description": "Optional workspace-relative glob filter for the definition file (e.g. src/**/*.rs); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "kind": {
-                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "description": "Optional definition kind filter (e.g. struct, function, method, trait); filters the resolved symbol definition, not returned references/callers/callees.",
                 "type": "string"
               },
               "line": {

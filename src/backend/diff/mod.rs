@@ -5,6 +5,7 @@ mod entries;
 mod git;
 mod tool;
 
+pub(crate) use entries::has_unmapped_entries;
 pub use entries::{
     lsp_kind_for_symbol_type, map_changed_hunks_to_symbols, outline_symbol_spans_from_source,
     DiffCallerInfo, DiffEntry, OutlineSymbolSpan,

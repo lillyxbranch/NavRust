@@ -209,6 +209,14 @@ pub enum DiffEntry {
 
 pub(crate) const DIFF_CALLERS_PER_SYMBOL_CAP: usize = 5;
 
+/// Whether any diff entry is a hunk that mapped to no outline symbol.
+pub(crate) fn has_unmapped_entries(entries: &[DiffEntry]) -> bool {
+    entries.iter().any(|entry| match entry {
+        DiffEntry::Special { line_text, .. } => line_text.contains("<unmapped> [NONE]"),
+        DiffEntry::Symbol { .. } => false,
+    })
+}
+
 pub(crate) type HunksByPath = std::collections::BTreeMap<String, Vec<ChangedHunk>>;
 
 fn collect_tracked_diff_entries(

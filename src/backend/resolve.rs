@@ -2,7 +2,7 @@ use crate::backend::{snippet, timeout_error, BackendState, Ctx};
 use crate::core::{
     canonical, classify_group_at_with_globs, classify_group_with_globs, compile_glob,
     fingerprint_locations, format_ambiguous, is_bench_path, normalize_symbol_kind, Candidate,
-    NResult, NavError, Target, GROUP_ORDER,
+    NResult, NavError, Target, CODE_INVALID_TARGET, CODE_NOT_FOUND, GROUP_ORDER,
 };
 use racli::proto::racli::LspLocation;
 use racli::racli_backend::RacliBackend;
@@ -74,9 +74,75 @@ fn target_specs(target: &Target) -> Vec<TargetSpec> {
     }
 }
 
-fn map_symbol_resolution_error(e: String) -> NavError {
+pub(crate) const INVALID_POSITION_HINT: &str =
+    "provide a 1-based line/character inside the target file, or use a symbol target";
+
+pub(crate) fn is_invalid_position_error(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("invalid offset")
+        || lower.contains("invalid position")
+        || lower.contains("line index length")
+}
+
+fn quoted_error_message(raw: &str) -> Option<String> {
+    let idx = raw.find("message:")?;
+    let rest = raw[idx + "message:".len()..].trim_start();
+    let rest = rest.strip_prefix('\\').unwrap_or(rest);
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'"') {
+            chars.next();
+            out.push('"');
+            continue;
+        }
+        if c == '"' {
+            return Some(out);
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
+fn scrub_position_detail(raw: &str) -> String {
+    raw.replace("jsonrpsee error:", "")
+        .replace("jsonrpsee", "")
+        .replace("ErrorObject", "")
+        .replace("errorobject", "")
+        .trim()
+        .to_string()
+}
+
+fn clean_position_detail(raw: &str) -> String {
+    if let Some(msg) = quoted_error_message(raw) {
+        return snippet(&scrub_position_detail(&msg), 200);
+    }
+    let lower = raw.to_lowercase();
+    let needles = ["invalid offset", "invalid position", "line index length"];
+    let start = needles
+        .iter()
+        .filter_map(|n| lower.find(n))
+        .min()
+        .unwrap_or(0);
+    let tail = &raw[start..];
+    let tail = tail.split("\", data:").next().unwrap_or(tail);
+    snippet(&scrub_position_detail(tail), 200)
+}
+
+pub(crate) fn invalid_position_error(raw: &str) -> NavError {
+    NavError::new(
+        CODE_INVALID_TARGET,
+        format!("position is out of range: {}", clean_position_detail(raw)),
+        INVALID_POSITION_HINT,
+    )
+}
+
+pub(crate) fn map_symbol_resolution_error(e: String) -> NavError {
     if e.contains("timed out") || e.contains("deadline") || e.contains("Deadline") {
         timeout_error()
+    } else if is_invalid_position_error(&e) {
+        invalid_position_error(&e)
     } else {
         NavError::backend_failed(format!(
             "racli symbol resolution failed: {}",
@@ -125,6 +191,24 @@ fn empty_resolved_detail(symbol: Option<&str>, errors: &[String]) -> String {
     }
 }
 
+const KIND_GLOB_NOT_FOUND_HINT: &str = "kind/glob filter the resolved symbol definition, not returned references/callers/callees; omit or adjust them (the symbol exists with a different kind/glob)";
+const POSITION_NOT_FOUND_HINT: &str =
+    "place the position on a symbol identifier (1-based line/character), or use a symbol target";
+
+fn not_found_error(symbol: Option<&str>, errors: &[String]) -> NavError {
+    let message = empty_resolved_detail(symbol, errors);
+    if symbol.is_none() {
+        return NavError::new(CODE_NOT_FOUND, message, POSITION_NOT_FOUND_HINT);
+    }
+    if errors
+        .iter()
+        .any(|e| e.contains("passes --kind and --glob"))
+    {
+        return NavError::new(CODE_NOT_FOUND, message, KIND_GLOB_NOT_FOUND_HINT);
+    }
+    NavError::not_found(message)
+}
+
 pub(crate) fn check_resolved(
     symbol: Option<&str>,
     resolved: &[RacliTarget],
@@ -136,7 +220,7 @@ pub(crate) fn check_resolved(
         keys.insert((t.file_path.clone(), t.line, t.character));
     }
     if keys.is_empty() {
-        return Err(NavError::not_found(empty_resolved_detail(symbol, errors)));
+        return Err(not_found_error(symbol, errors));
     }
     if let Some(sym) = symbol {
         if keys.len() > 1 {
@@ -402,8 +486,8 @@ pub async fn classify_location(state: &BackendState, path: &str, line: u64) -> &
 
 #[cfg(test)]
 mod tests {
-    use super::check_resolved;
-    use crate::core::{CODE_AMBIGUOUS, CODE_NOT_FOUND};
+    use super::{check_resolved, map_symbol_resolution_error};
+    use crate::core::{CODE_AMBIGUOUS, CODE_BACKEND_FAILED, CODE_INVALID_TARGET, CODE_NOT_FOUND};
     use racli::symbol::Target as RacliTarget;
 
     fn mk_target(name: &str, kind: &str, uri: &str, line: u32) -> RacliTarget {
@@ -443,5 +527,53 @@ mod tests {
         assert!(e.message.contains("807") || e.message.contains("runs.rs"));
         let e2 = check_resolved(Some("Nope"), &[], &["no symbol named Nope".into()]).unwrap_err();
         assert_eq!(e2.code, CODE_NOT_FOUND);
+    }
+
+    #[test]
+    fn not_found_hints_for_kind_glob_and_position() {
+        let filtered = check_resolved(
+            Some("Widget"),
+            &[],
+            &["no symbol named Widget passes --kind and --glob filters".into()],
+        )
+        .unwrap_err();
+        assert_eq!(filtered.code, CODE_NOT_FOUND);
+        assert!(filtered
+            .hint
+            .contains("not returned references/callers/callees"));
+        assert!(filtered.hint.contains("omit or adjust them"));
+        assert!(filtered.message.contains("passes --kind and --glob"));
+
+        let position =
+            check_resolved(None, &[], &["no symbol found at position".into()]).unwrap_err();
+        assert_eq!(position.code, CODE_NOT_FOUND);
+        assert!(position
+            .hint
+            .contains("place the position on a symbol identifier"));
+        assert!(position.hint.contains("use a symbol target"));
+    }
+
+    #[test]
+    fn symbol_resolution_error_maps_invalid_position_to_invalid_target() {
+        let raw = r#"jsonrpsee error: ErrorObject { code: InternalError, message: "Invalid offset LineCol { line: 999998, col: 0 } (line index length: 303606)", data: None }"#.to_string();
+        let err = map_symbol_resolution_error(raw);
+        assert_eq!(err.code, CODE_INVALID_TARGET);
+        assert!(err.message.starts_with("position is out of range: "));
+        assert!(err.message.contains("Invalid offset"));
+        assert!(!err.message.to_lowercase().contains("jsonrpsee"));
+        assert!(!err.message.to_lowercase().contains("errorobject"));
+        assert!(err.hint.contains("symbol target"));
+    }
+
+    #[test]
+    fn symbol_resolution_error_bounds_generic_failure() {
+        let raw = format!("racli backend exploded: {}", "x".repeat(900));
+        let err = map_symbol_resolution_error(raw);
+        assert_eq!(err.code, CODE_BACKEND_FAILED);
+        assert!(err.message.starts_with("racli symbol resolution failed: "));
+        assert_eq!(
+            err.message.chars().count(),
+            "racli symbol resolution failed: ".len() + 400
+        );
     }
 }

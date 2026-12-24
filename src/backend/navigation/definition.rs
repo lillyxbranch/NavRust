@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub(crate) struct SourceCollection {
+    pub(crate) headers: Vec<String>,
     pub(crate) lines: Vec<String>,
     pub(crate) source_text_for_hash: String,
     pub(crate) found_source: bool,
@@ -52,6 +53,7 @@ struct SourceCollector<'a> {
     client: Client,
     sources: SourceLines,
     seen: HashSet<(String, u32, u32, u32, u32)>,
+    headers: Vec<String>,
     lines: Vec<String>,
     hash_input: String,
     found_source: bool,
@@ -88,7 +90,7 @@ impl SourceCollector<'_> {
         if let Some(m) = &t.symbol {
             header.push_str(&format!(" {} [{}]", display_name_of(m), m.kind));
         }
-        self.lines.push(header);
+        self.headers.push(header);
         let backend_dyn: &dyn RacliBackend = &self.client;
         let remaining = self.ctx.remaining();
         if remaining.is_zero() {
@@ -115,9 +117,9 @@ impl SourceCollector<'_> {
     }
 }
 
-/// Resolve definitions and collect their complete source as individual output
-/// lines (a location header line followed by numbered source lines). The line
-/// list is the pagination unit, so no source line can be silently dropped.
+/// Resolve definitions and collect their location headers separately from the
+/// numbered source lines. The line list is the pagination unit, so no source
+/// line can be silently dropped and headers never inflate the source total.
 pub(crate) async fn collect_source_lines(
     state: &BackendState,
     ctx: &mut Ctx,
@@ -130,6 +132,7 @@ pub(crate) async fn collect_source_lines(
         client,
         sources: SourceLines::default(),
         seen: HashSet::new(),
+        headers: Vec::new(),
         lines: Vec::new(),
         hash_input: String::new(),
         found_source: false,
@@ -138,6 +141,7 @@ pub(crate) async fn collect_source_lines(
         collector.collect_target(t).await?;
     }
     Ok(SourceCollection {
+        headers: collector.headers,
         lines: collector.lines,
         source_text_for_hash: collector.hash_input,
         found_source: collector.found_source,
@@ -151,6 +155,28 @@ pub(crate) fn source_page_fingerprint(lines: &[String], source_text_hash_input: 
         "source_sha256:{}\nrendered_sha256:{}",
         source_hash, rendered_hash
     ))
+}
+
+fn shape_source_outcome(
+    col: &SourceCollection,
+    qh: &str,
+    max: usize,
+    cursor: Option<&str>,
+) -> NResult<ToolOutcome> {
+    let fp = source_page_fingerprint(&col.lines, &col.source_text_for_hash);
+    let raw = raw_of_rendered(&col.lines);
+    let page = shape_page(ShapeRequest {
+        items: &col.lines,
+        item_groups: None,
+        group_summary: None,
+        header_lines: &col.headers,
+        max_chars: max,
+        cursor_raw: cursor,
+        qhash: qh,
+        fingerprint: &fp,
+        oversize: OversizePolicy::AllowFull,
+    })?;
+    Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
 }
 
 struct DefinitionArgs {
@@ -295,26 +321,13 @@ async fn definition_source_outcome(
     cursor: Option<&str>,
 ) -> NResult<ToolOutcome> {
     let col = collect_source_lines(state, ctx, resolved).await?;
-    if col.lines.is_empty() {
+    if col.headers.is_empty() {
         return Err(NavError::not_found(format!(
             "no definition found for {}",
             target.summary()
         )));
     }
-    let fp = source_page_fingerprint(&col.lines, &col.source_text_for_hash);
-    let raw = raw_of_rendered(&col.lines);
-    let page = shape_page(ShapeRequest {
-        items: &col.lines,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        max_chars: max,
-        cursor_raw: cursor,
-        qhash: qh,
-        fingerprint: &fp,
-        oversize: OversizePolicy::AllowFull,
-    })?;
-    Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+    shape_source_outcome(&col, qh, max, cursor)
 }
 
 async fn definition_rows_outcome(
@@ -403,25 +416,13 @@ pub(crate) async fn tool_symbol_source(
     }
     let normalized = json!({"target": target.normalized_value(), "kind": kind, "glob": glob});
     let qh = query_hash("symbol_source", &normalized);
-    let fp = source_page_fingerprint(&col.lines, &col.source_text_for_hash);
-    let raw = raw_of_rendered(&col.lines);
-    let page = shape_page(ShapeRequest {
-        items: &col.lines,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        max_chars: max,
-        cursor_raw: cursor.as_deref(),
-        qhash: &qh,
-        fingerprint: &fp,
-        oversize: OversizePolicy::AllowFull,
-    })?;
-    Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+    shape_source_outcome(&col, &qh, max, cursor.as_deref())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::declaration_of_target;
+    use super::{declaration_of_target, shape_source_outcome, SourceCollection};
+    use crate::backend::raw_of_rendered;
     use racli::symbol::Target as RacliTarget;
 
     #[test]
@@ -436,5 +437,32 @@ mod tests {
         assert!(header.contains("/tmp/a b#c.rs"), "{header}");
         let site = crate::backend::TargetSite::from_target(&t);
         assert_eq!(site.display_path(), "/tmp/a b#c.rs");
+    }
+
+    #[test]
+    fn source_page_counts_only_numbered_lines_and_keeps_headers() {
+        let col = SourceCollection {
+            headers: vec![
+                "src/widget.rs:10:1 Widget::render [METHOD]".to_string(),
+                "src/widget.rs:20:1 Widget::other [METHOD]".to_string(),
+            ],
+            lines: vec![
+                "   9  impl Widget {".to_string(),
+                "  10  pub fn render(&self) {}".to_string(),
+            ],
+            source_text_for_hash: "fn render() {}".to_string(),
+            found_source: true,
+        };
+        let out = shape_source_outcome(&col, "qh", 8000, None).unwrap();
+        assert!(out.text.starts_with("total: 2\n"), "{}", out.text);
+        assert!(out.text.contains("showing: 2 of 2\n"), "{}", out.text);
+        assert!(out
+            .text
+            .contains("src/widget.rs:10:1 Widget::render [METHOD]"));
+        assert!(out
+            .text
+            .contains("src/widget.rs:20:1 Widget::other [METHOD]"));
+        assert_eq!(out.raw_chars, raw_of_rendered(&col.lines));
+        assert!(!out.truncated);
     }
 }

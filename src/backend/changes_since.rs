@@ -1,5 +1,6 @@
 use crate::backend::{
-    collect_diff_entries, raw_of_rendered, BackendState, Ctx, DiffEntry, ToolOutcome,
+    collect_diff_entries, has_unmapped_entries, raw_of_rendered, BackendState, Ctx, DiffEntry,
+    ToolOutcome,
 };
 use crate::core::{
     fingerprint_lines, get_cursor_arg, query_hash, shape_page, NResult, NavError, OversizePolicy,
@@ -98,6 +99,7 @@ fn changes_since_headers(
     symbol_count: usize,
     path_filters: &[String],
     items_empty: bool,
+    has_unmapped: bool,
 ) -> Vec<String> {
     let mut headers = vec![
         format!("changes_since: base {}", base),
@@ -108,6 +110,10 @@ fn changes_since_headers(
     }
     if items_empty {
         headers.push(format!("no changes since {}", base));
+    }
+    if has_unmapped {
+        headers
+            .push("note: <unmapped> [NONE] = changed lines outside any outline symbol".to_string());
     }
     headers
 }
@@ -123,7 +129,14 @@ pub(crate) async fn tool_changes_since(
     let q = parse_changes_since_query(state, args)?;
     let entries = collect_diff_entries(state, ctx, &q.base, &q.path_filters).await?;
     let (items, groups, symbol_count) = render_changes_since_base(&entries);
-    let headers = changes_since_headers(&q.base, symbol_count, &q.path_filters, items.is_empty());
+    let has_unmapped = has_unmapped_entries(&entries);
+    let headers = changes_since_headers(
+        &q.base,
+        symbol_count,
+        &q.path_filters,
+        items.is_empty(),
+        has_unmapped,
+    );
     let raw = raw_of_rendered(&items);
     let normalized = json!({"base": q.base, "paths": q.path_filters});
     let qh = query_hash("changes_since", &normalized);
@@ -145,4 +158,35 @@ pub(crate) async fn tool_changes_since(
         oversize: OversizePolicy::TruncateItem,
     })?;
     Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changes_since_headers;
+    use crate::backend::{has_unmapped_entries, DiffEntry};
+
+    const UNMAPPED_NOTE: &str =
+        "note: <unmapped> [NONE] = changed lines outside any outline symbol";
+
+    #[test]
+    fn changes_since_headers_add_unmapped_note_only_when_present() {
+        let entries = vec![DiffEntry::Special {
+            path: "src/lib.rs".to_string(),
+            line_text: "src/lib.rs:1-1 <unmapped> [NONE]".to_string(),
+        }];
+        assert!(has_unmapped_entries(&entries));
+        let headers = changes_since_headers("HEAD", 0, &[], false, true);
+        assert!(headers.contains(&UNMAPPED_NOTE.to_string()));
+
+        let clean = changes_since_headers("HEAD", 1, &["src".to_string()], false, false);
+        assert_eq!(
+            clean,
+            vec![
+                "changes_since: base HEAD".to_string(),
+                "changed_symbols: 1".to_string(),
+                "paths: src".to_string(),
+            ]
+        );
+        assert!(!clean.iter().any(|h| h == UNMAPPED_NOTE));
+    }
 }

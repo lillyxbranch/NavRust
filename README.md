@@ -263,9 +263,13 @@ Targets are `{"symbol":"Widget::render"}` XOR
 than one distinct definition yields `AMBIGUOUS` (up to 10 candidates `name [kind] path:line`, hint
 to add `kind`/`glob` or use a position); zero yields `NOT_FOUND`. Position targets skip that check
 and `symbol_search` is exempt. `kind`/`glob` may sit beside `target` or inside it (top-level wins);
-for position targets they are accepted but do not filter. `kind` matches racli `SymbolKind` display
-names case-insensitively (`STRUCT`, `FUNCTION`, `METHOD`, `INTERFACE`, `ENUM`, `ENUM_MEMBER`, ...),
-with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
+for position targets they are accepted but do not filter. On semantic tools (`definition`,
+`references`, `symbol_source`, `callers`, `callees`, `implementations`, `impact`), `kind`/`glob`
+filter the **resolved symbol definition** (name resolution only), not the returned
+references/callers/callees/implementations/impact sites. Out-of-range positions (invalid
+offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` matches racli
+`SymbolKind` display names case-insensitively (`STRUCT`, `FUNCTION`, `METHOD`, `INTERFACE`,
+`ENUM`, `ENUM_MEMBER`, ...), with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
 
 1. **`outline(path, depth?, imports?, tests?, visibility?, kind?, pattern?, max_chars?, cursor?)`**
    — ast-grep-outline in-process:
@@ -291,7 +295,8 @@ with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
 3. **`definition(target, hover=true, source=false, kind?, glob?, max_chars?, cursor?)`** — resolved
    definitions (`find_definition`). `hover` extracts signature text from hover markdown;
    `source=true` shows the complete numbered source instead, one output line per item, paginated
-   losslessly (oversized single lines emitted whole; source SHA-256 in the fingerprint).
+   losslessly (oversized single lines emitted whole; source SHA-256 in the fingerprint). `total`
+   counts numbered source lines only; the location header is a separate header line.
 4. **`references(target, kind?, glob?, max_chars?, cursor?)`** — `find_references` at the resolved
    definition. Deduplicated by `(uri,start,end)` before counting/grouping/pagination; the
    declaration is excluded from items and `total` and shown as a separate `definition: path:line:col
@@ -301,7 +306,8 @@ with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
    modules or `#[cfg(test)]` items (cached by file content hash).
 5. **`symbol_source(target, kind?, glob?, max_chars?, cursor?)`** — complete item source via the
    same source path and line pagination as `definition source=true` (same line stream and cursor
-   fingerprint).
+   fingerprint). `total` counts numbered source lines only; the location header is a separate
+   header line and is not counted.
 6. **`callers(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — inbound call hierarchy via
    `Client::prepare_call_hierarchy` + `Client::incoming_calls`; `depth` clamped to `[1,3]`.
    Deduplicated by caller location; target excluded; self-calls shown as `recursive: true (N
@@ -350,7 +356,8 @@ with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
     callers. Runs `git diff -U0 <base> -- '*.rs'` in the workspace root, maps hunks to the most
     specific enclosing outline symbol (method beats impl, field beats struct), and reports
     `path:start-end Name [KIND]` with production/test caller counts and up to 5 listed callers.
-    Unmapped hunks are `path:start-end <unmapped> [NONE]`; caller resolution failures are inline.
+    Unmapped hunks are `path:start-end <unmapped> [NONE]` (changed lines outside any outline
+    symbol; a `note:` header explains this when present); caller resolution failures are inline.
     Untracked `.rs` files are `[untracked]`; empty diffs report `no changes`; non-git repos return a
     structured error. Cursor-paginated.
 14. **`text_search(query, fixed_string=false, case=smart, glob?, max_chars?, cursor?)`** —
@@ -366,8 +373,9 @@ with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
     terminator, measured before trimming/capping/budget slicing.
 15. **`changes_since(base=HEAD, paths?, max_chars?, cursor?)`** — changed symbols since a git
     revision (default `HEAD`, same as `diff_context`), reusing its hunk→symbol mapping, grouped by
-    file with production/test caller counts; optional comma-separated `paths` prefix filter. Empty
-    diff reports `no changes since <base>`. Cursor-paginated.
+    file with production/test caller counts; optional comma-separated `paths` prefix filter. Unmapped
+    hunks use the same `<unmapped> [NONE]` form and `note:` header as `diff_context`. Empty diff
+    reports `no changes since <base>`. Cursor-paginated.
 
 Diagnostics is not a tool: pinned racli 0.4.0 exposes `get_version`, `search`,
 `search_with_options`, `find_definition`, `find_implementations`, `find_references`, `rename`,
@@ -407,7 +415,7 @@ text; daemon protocol as a typed field; `call` prints it to stderr and exits 1).
 | --- | --- |
 | `AMBIGUOUS` | Symbol resolved to more than one distinct definition; candidates listed. |
 | `NOT_FOUND` | No definition, references or outline items found. |
-| `INVALID_TARGET` | `target` is not exactly one of the symbol/position forms. |
+| `INVALID_TARGET` | `target` is not exactly one of the symbol/position forms, or a position is out of range. |
 | `INVALID_ARGS` | Other argument problems (bad `scope`, `max_chars`, unknown tool, etc.). |
 | `TOOL_DISABLED` | Tool is in `[tools] disabled`; hidden from `tools/list` and rejected on `tools/call`/`call`. |
 | `INVALID_CURSOR` | Cursor undecodable, wrong version, or offset out of range. |
@@ -474,7 +482,7 @@ cargo test --locked
 cargo install --path . --locked
 ```
 
-`cargo test --locked` currently runs **125 tests**: 34 library unit, 5 main-binary unit, 86
+`cargo test --locked` currently runs **135 tests**: 44 library unit, 5 main-binary unit, 86
 integration and 0 doc tests. Install `protoc` before building (see [Requirements](#requirements)).
 
 ## Limitations and non-goals
