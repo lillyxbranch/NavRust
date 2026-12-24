@@ -38,7 +38,7 @@ cargo build --release --locked
 cargo install --path . --locked
 ```
 
-This installs `navrust` (version from `Cargo.toml`, currently `0.1.0`). `navrust --help` prints the
+This installs `navrust` (version from `Cargo.toml`, currently `0.1.1`). `navrust --help` prints the
 usage summary and exits 0.
 
 ## Quick start
@@ -225,7 +225,7 @@ Every request must carry `params._meta` with:
 Missing or malformed required fields return JSON-RPC `-32602`. An unsupported version returns
 `-32022` (`UnsupportedProtocolVersionError`) with `error.data = {"supported": ["2026-07-28"],
 "requested": "<client value>"}`. Every result includes `_meta["io.modelcontextprotocol/serverInfo"]
-= {"name": "navrust", "version": "0.1.0"}`.
+= {"name": "navrust", "version": "0.1.1"}`.
 
 - **`server/discover`** returns `resultType: "complete"`, `supportedVersions: ["2026-07-28"]`,
   `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`, `instructions` (from

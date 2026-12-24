@@ -185,7 +185,7 @@ fn binary_stdio_proxies_tools_call_to_fake_daemon_without_session_fields() {
         );
         assert_eq!(
             result["_meta"]["io.modelcontextprotocol/serverInfo"],
-            json!({"name": "navrust", "version": "0.1.0"})
+            json!({"name": "navrust", "version": env!("CARGO_PKG_VERSION")})
         );
     }
 

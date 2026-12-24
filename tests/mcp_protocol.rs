@@ -59,7 +59,7 @@ fn discover_returns_2026_07_28_discover_result() {
     );
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"],
-        json!({"name": "navrust", "version": "0.1.0"})
+        json!({"name": "navrust", "version": env!("CARGO_PKG_VERSION")})
     );
     assert!(result["instructions"]
         .as_str()
@@ -99,7 +99,7 @@ fn tools_list_returns_15_deterministic_tools_with_cache_hints() {
     assert_eq!(result["cacheScope"], "public");
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"],
-        json!({"name": "navrust", "version": "0.1.0"})
+        json!({"name": "navrust", "version": env!("CARGO_PKG_VERSION")})
     );
 
     // Deterministic across calls.
@@ -144,7 +144,7 @@ fn tools_call_strips_arguments_meta_and_returns_fresh_content_every_time() {
     assert_eq!(result["isError"], false);
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"],
-        json!({"name": "navrust", "version": "0.1.0"})
+        json!({"name": "navrust", "version": env!("CARGO_PKG_VERSION")})
     );
     assert_eq!(calls.borrow()[0].0, "symbol_search");
     assert_eq!(calls.borrow()[0].1, json!({"query": "RunConfig"}));
