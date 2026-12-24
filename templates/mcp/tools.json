@@ -1,0 +1,751 @@
+{
+  "tools": [
+    {
+      "description": "Progressive structural outline of one Rust file via ast-grep (in-process). Ranges are always shown as L<start>-<end>. depth=1 (default 2) shows top-level types/modules only with grouped summaries (impls grouped by self type with member counts, remaining categories summarized); depth=2 adds member names (no signatures); depth=3 adds signatures. Built-in defaults: depth=2, imports=false, tests=false, visibility=all (overridable via [outline] in navrust.toml). Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous truncated response",
+            "type": "string"
+          },
+          "depth": {
+            "default": 2,
+            "description": "1 = top-level types/modules + summaries; 2 = + member names (default); 3 = + signatures",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "type": "integer"
+          },
+          "imports": {
+            "default": false,
+            "description": "Include use imports (default false)",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "Optional comma-separated kind filter: struct, enum, trait, impl, function, method, type, const, static, mod, field, enumMember (aliases such as interface/object/constant/module accepted)",
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget for shaped text (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "path": {
+            "description": "Path to the Rust file, relative to the workspace root",
+            "type": "string"
+          },
+          "pattern": {
+            "description": "Optional regex over item/member names",
+            "type": "string"
+          },
+          "tests": {
+            "default": false,
+            "description": "Include test modules/items, including tests.rs/test_*.rs and #[cfg(test)] scopes (default false)",
+            "type": "boolean"
+          },
+          "visibility": {
+            "default": "all",
+            "description": "Visibility filter (default all). public = top-level items/trait or struct members with a pub modifier; impl blocks are containers and stay, their members are filtered; private is the inverse",
+            "enum": [
+              "all",
+              "public",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "outline"
+    },
+    {
+      "description": "Search workspace symbols by name (racli search, types by default). Read-only, shaped text with total/showing/truncated/cursor header; duplicate results are deduplicated.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous truncated response",
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Workspace symbol query",
+            "type": "string"
+          },
+          "scope": {
+            "default": "workspace",
+            "description": "Which crates to search (default workspace only)",
+            "enum": [
+              "workspace",
+              "workspace-and-dependencies"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "symbol_search"
+    },
+    {
+      "description": "Resolve a symbol (or a position) to its definition location(s) with signature hover text. If a symbol name matches multiple distinct definitions, returns an AMBIGUOUS error listing candidates - add kind/glob or use a position target. With source=true the complete source is emitted line-by-line and paginated losslessly (each source line is a unit; the cursor fingerprint includes the source text hash, so edits mid-pagination give STALE_CURSOR). Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "hover": {
+            "default": true,
+            "description": "Include signature hover text (default true)",
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "source": {
+            "default": false,
+            "description": "Include whole definition source instead of just signature, line-paginated (default false)",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "definition"
+    },
+    {
+      "description": "All references to a symbol (or at a position), grouped src/tests/bench/other with per-group counts first, one path:line:col location per line plus source snippet. The declaration is excluded from items/total and shown as a separate `definition:` header line. Results are deduplicated by (uri,start,end) before counting; tests includes tests/test directories, tests.rs/test_*.rs/*_test.rs/*_tests.rs basenames and source lines inside test modules or #[cfg(test)] items. Ambiguous symbol names return an AMBIGUOUS error (add kind/glob or use a position). Read-only, shaped text with pagination cursor.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "references"
+    },
+    {
+      "description": "Complete source of a symbol's definition(s) (fn/method/enum/struct/impl/trait), line-paginated losslessly with the same paging path as definition source=true. Cursor fingerprint includes SHA-256 of the source text; a file changed mid-pagination yields STALE_CURSOR. Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "symbol_source"
+    },
+    {
+      "description": "Incoming call hierarchy (callers) of a symbol/position via racli prepare + incoming calls. depth is clamped to [1,3] (default 1). Results are deduplicated by caller location and grouped production/tests (plus external for non-workspace paths); the target itself is excluded from the list and self-calls are noted as `recursive: true (N self-call sites)`. One `name path:line:col` per line. Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "depth": {
+            "default": 1,
+            "description": "Caller recursion depth, clamped [1,3] (default 1)",
+            "type": "integer"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "callers"
+    },
+    {
+      "description": "Outgoing call hierarchy (callees) of a symbol/position via racli prepare + outgoing calls. depth is clamped to [1,3] (default 1). Results are deduplicated by callee location and grouped production/tests for workspace paths, with non-workspace std/dependency toolchain paths in a separate `external:` group so core-library noise does not swamp workspace callees. One `name path:line:col` per line. Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "depth": {
+            "default": 1,
+            "description": "Callee recursion depth, clamped [1,3] (default 1)",
+            "type": "integer"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "callees"
+    },
+    {
+      "description": "Implementations of a trait/type (racli find-implementations). If the name resolves to >1 distinct definition (e.g. trait Venue vs BacktestError::Venue) returns AMBIGUOUS unless kind/glob narrows it (kind accepts trait/INTERFACE, etc.). Grouped src/tests/bench/other with the fixed test-scope classifier; each line shows the impl location and the `impl Trait for Type` source text. Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "implementations"
+    },
+    {
+      "description": "Composite one-call semantic context for a symbol/position. Requested sections are rendered in canonical order: signature, documentation, source, callers, tests, callees, references, implementations. Header is `<symbol> [<KIND>] path:line:col` (resolved definition; ambiguity/not-found handling identical to other target tools). Callers shows PRODUCTION callers only; tests shows test callers grouped by test file with test function names; references shows group counts only; source is a bounded excerpt; implementations shows counts + first few. Budget policy: deterministic water-filling fair share across sections, header+signature prioritized, and a `continuation:` section names every clipped/omitted requested section with counts and the follow-up tool (source→symbol_source, references→references, callers/tests→callers, callees→callees, implementations→implementations). Clipping sets `truncated: true`. context is NOT cursor-paged: continuations go through the specialized paginated tools. Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "include": {
+            "default": [
+              "signature",
+              "documentation",
+              "callers",
+              "tests"
+            ],
+            "description": "Sections to include (default [signature, documentation, callers, tests])",
+            "items": {
+              "enum": [
+                "signature",
+                "documentation",
+                "source",
+                "callers",
+                "callees",
+                "references",
+                "implementations",
+                "tests"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_chars": {
+            "description": "Character budget for shaped text (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "context"
+    },
+    {
+      "description": "What is affected before editing a symbol/position. depth 1 (default) = direct production callers, test callers (files + test fn names), direct files affected, and for type/trait targets implementations + reference counts by group. depth 2 additionally summarizes second-order callers as `first_caller <- its callers` (bounded). Shaped text with cursor pagination; header reports production_callers, test_coverage and direct_files_affected; continuation notes any bounded second-order clipping.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "depth": {
+            "default": 1,
+            "description": "1 = direct callers/implementations/reference counts (default); 2 = plus second-order callers",
+            "enum": [
+              1,
+              2
+            ],
+            "type": "integer"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Exactly one of {symbol} or {path,line,character} (line/character 1-based). Optional kind/glob may accompany either form. kind accepts rust-analyzer kinds case-insensitively (STRUCT, FUNCTION, METHOD, INTERFACE, ENUM, ...) and friendly aliases such as trait.",
+            "properties": {
+              "character": {
+                "description": "1-based character column (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "glob": {
+                "description": "Optional glob filter for definition files, e.g. src/**/*.rs",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional definition kind filter, e.g. struct, function, method, trait",
+                "type": "string"
+              },
+              "line": {
+                "description": "1-based line (position form)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Rust source file path, relative to workspace root (position form)",
+                "type": "string"
+              },
+              "symbol": {
+                "description": "Symbol name, optionally qualified, e.g. Ledger::apply_funding",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "impact"
+    },
+    {
+      "description": "Navigate nested Rust modules and responsibilities. Provide exactly one of crate (workspace crate name, e.g. example-accounting) or path (directory or .rs file); omit both for a workspace summary (one line per crate with src path and file/line counts). depth defaults to 2, clamped [1,6], and controls directory levels shown. Walks .rs files (skipping target/), summarizes each file with line count and top-level symbols/impl method counts from the in-process ast-grep outline, and marks test files/modules [tests]. Read-only, shaped text with cursor pagination.",
+      "inputSchema": {
+        "properties": {
+          "crate": {
+            "description": "Workspace crate name (e.g. example-accounting); mutually exclusive with path",
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "depth": {
+            "default": 2,
+            "description": "Directory nesting depth, clamped [1,6] (default 2)",
+            "type": "integer"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "path": {
+            "description": "Directory or .rs file, relative to workspace root; mutually exclusive with crate",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "module_tree"
+    },
+    {
+      "description": "Workspace crate dependencies and reverse dependencies from cargo_metadata's typed Resolve graph (no `cargo tree` text parsing). With no crate: workspace summary, one line per crate with internal/external counts and internal dependency names. With crate: BFS over workspace-internal dependency edges up to depth (default 1, clamped [1,4]); external dependencies are summarized as `external: N`; reverse=true walks which workspace crates depend on it. Edges are sorted and shown as `dependent -> dependency`. Read-only, shaped text with cursor pagination.",
+      "inputSchema": {
+        "properties": {
+          "crate": {
+            "description": "Workspace crate name (omit for workspace summary)",
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "depth": {
+            "default": 1,
+            "description": "Traversal depth, clamped [1,4] (default 1)",
+            "type": "integer"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "reverse": {
+            "default": false,
+            "description": "If true, list crates that depend on `crate` (default false: forward deps)",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "dependencies"
+    },
+    {
+      "description": "Changed symbols and affected callers before committing. Runs `git diff -U0 <base> -- '*.rs'` in the workspace root (base default HEAD; optional comma-separated `paths` prefix filter), maps changed line ranges to enclosing symbols via the in-process outline, and for each changed symbol reports `path:line-range Name [KIND]` plus direct caller counts (production/tests) and up to 5 listed callers. Untracked .rs files are marked [untracked]. Empty diff returns a clear `no changes` message; non-git repos return a structured error. Depth is not an argument; read-only, shaped text with cursor pagination.",
+      "inputSchema": {
+        "properties": {
+          "base": {
+            "default": "HEAD",
+            "description": "Git revision to diff against (default HEAD)",
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "paths": {
+            "description": "Optional comma-separated path prefix filter",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "diff_context"
+    },
+    {
+      "description": "In-process ripgrep-library text search over workspace text files (grep-searcher + custom counting Sink, grep-regex, ignore walker honoring .gitignore and skipping hidden/.git/target, globset filter). Returns metadata header `total: N matches in M files`, showing/truncated/cursor, group counts (src/tests/bench/other via the fixed classifier), then grouped by file with per-file counts and one `path:line:col: <line text>` per match (line text trimmed and capped at 200 chars, marked [trimmed]). raw_chars = sum of matched line lengths pre-budget. Cursor v2 with result-set fingerprint (STALE_CURSOR on changed results, even with the same count). Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "case": {
+            "default": "smart",
+            "description": "Case mode (default smart: case-insensitive unless the query has an uppercase literal)",
+            "enum": [
+              "smart",
+              "sensitive",
+              "insensitive"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "Opaque cursor from a previous truncated response",
+            "type": "string"
+          },
+          "fixed_string": {
+            "default": false,
+            "description": "Treat query as a literal string (default false)",
+            "type": "boolean"
+          },
+          "glob": {
+            "description": "Optional glob filter on workspace-relative paths, e.g. crates/accounting/**/*.rs or *.md",
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Regex (or literal when fixed_string=true) to search for",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "text_search"
+    },
+    {
+      "description": "Changed symbols since a git revision (base default HEAD, same as diff_context). Reuses diff_context hunk→symbol mapping and returns changed symbols grouped by file with production/test caller counts; optional comma-separated `paths` prefix filter and cursor pagination. Read-only, shaped text.",
+      "inputSchema": {
+        "properties": {
+          "base": {
+            "default": "HEAD",
+            "description": "Git revision to compare against (default HEAD)",
+            "type": "string"
+          },
+          "cursor": {
+            "description": "Opaque cursor from a previous truncated response",
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "Character budget (default from [budgets].max_chars in navrust.toml, built-in 8000; clamped to [1000, [budgets].max_chars_cap], built-in 32000)",
+            "type": "integer"
+          },
+          "paths": {
+            "description": "Optional comma-separated path prefix filter",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "changes_since"
+    }
+  ]
+}

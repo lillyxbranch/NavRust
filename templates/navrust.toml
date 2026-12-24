@@ -1,0 +1,27 @@
+# navrust.toml — per-project NavRust configuration (commit this)
+version = 1
+
+[budgets]
+max_chars = 8000               # default for any tool call that omits max_chars; >= 1
+max_chars_cap = 32000          # clamp cap for per-call max_chars; >= max_chars
+
+[outline]
+depth = 2                      # default depth when outline omits it; 1..3
+imports = false                # default when outline omits it
+tests = false                  # default when outline omits it
+visibility = "all"             # default when outline omits it; "all" | "public" | "private"
+
+[daemon]
+auto_start = true              # allow `navrust mcp` to start a detached daemon on DAEMON_DOWN
+
+[grouping]
+test_globs = ["**/tests/**", "**/test/**", "**/tests.rs", "**/test_*.rs", "**/*_test.rs", "**/*_tests.rs"]
+                                     # path patterns (relative to workspace root) classifying paths as tests;
+                                     # in addition to inline #[cfg(test)]/test-module range detection; non-empty valid globs
+
+[tools]
+disabled = []                  # tool names hidden from tools/list AND rejected on tools/call
+
+[logging]
+# dir = "~/.local/state/navrust"   # optional base state dir (default: $XDG_STATE_HOME/navrust or ~/.local/state/navrust)
+retention_days = 30              # prune YYYY-MM-DD.jsonl older than N days; 0 = keep forever

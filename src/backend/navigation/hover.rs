@@ -1,0 +1,88 @@
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+
+/// Extract fenced code blocks from hover markdown using pulldown-cmark.
+/// Indented code blocks are ignored (the previous scanner only tracked ``` fences).
+pub(crate) fn markdown_fenced_blocks(markdown: &str) -> Vec<Vec<String>> {
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut cur: Option<String> = None;
+    for event in Parser::new(markdown) {
+        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) = event {
+            cur = Some(String::new());
+        } else if let Event::Text(text) = event {
+            if let Some(buf) = cur.as_mut() {
+                buf.push_str(&text);
+            }
+        } else if let Event::End(TagEnd::CodeBlock) = event {
+            if let Some(text) = cur.take() {
+                let lines: Vec<String> = text.lines().map(str::to_string).collect();
+                blocks.push(lines);
+            }
+        }
+    }
+    blocks
+}
+
+pub fn extract_hover_signature(hover: &str) -> Vec<String> {
+    let blocks = markdown_fenced_blocks(hover);
+    let mut out: Vec<String> = Vec::new();
+    for b in blocks {
+        let trimmed = b.join("\n");
+        let trimmed = trimmed.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.contains(char::is_whitespace)
+            && trimmed.contains("::")
+            && !trimmed.contains('(')
+            && !trimmed.contains('<')
+        {
+            continue;
+        }
+        for l in b {
+            out.push(l);
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for line in hover.lines() {
+        if line.trim() == "---" {
+            break;
+        }
+        let l = line.trim().trim_matches('`');
+        if !l.is_empty() {
+            out.push(l.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_hover_signature;
+
+    #[test]
+    fn hover_signature_extraction() {
+        let hover = "\n```rust\nexample_accounting::ledger::Ledger\n```\n\n```rust\npub fn apply_funding(&mut self, id: EventId) -> Result<i128, LedgerError>\n```\n\n---\n\ndocs here\n";
+        let sig = extract_hover_signature(hover);
+        assert_eq!(
+            sig,
+            vec!["pub fn apply_funding(&mut self, id: EventId) -> Result<i128, LedgerError>"]
+        );
+    }
+
+    #[test]
+    fn hover_signature_filters_qualified_header_and_falls_back_without_fences() {
+        let hover =
+            "\n```rust\ncrate::module::Type\n```\n\n```rust\npub fn demo(x: i32) -> i32\n```\n";
+        assert_eq!(
+            extract_hover_signature(hover),
+            vec!["pub fn demo(x: i32) -> i32"]
+        );
+        let no_fence = "first line\n`code`\nwithout fences\n";
+        assert_eq!(
+            extract_hover_signature(no_fence),
+            vec!["first line", "code", "without fences"]
+        );
+    }
+}

@@ -1,0 +1,126 @@
+{
+  "workspace_head": "0000000000000000000000000000000000000000",
+  "budgets": {
+    "defaults": {
+      "require_zero_missing_arms": [
+        "shell",
+        "navrust_tools",
+        "navrust_context"
+      ],
+      "max_chars_ratio_vs_shell": {
+        "navrust_context": 0.4,
+        "navrust_tools": 0.65
+      },
+      "max_warm_latency_ms": 1000,
+      "max_warm_latency_arms": [
+        "navrust_tools",
+        "navrust_context"
+      ]
+    },
+    "tasks": {}
+  },
+  "tasks": [
+    {
+      "id": "demo-add-symbol",
+      "title": "Locate the demo add function",
+      "question": "Where is `add` defined in the demo crate, and what does the smoke command print?",
+      "expected": [
+        {
+          "label": "add definition location",
+          "needle": "crates/demo/src/lib.rs:2"
+        },
+        {
+          "label": "smoke output",
+          "needle": "demo-ok"
+        }
+      ],
+      "arms": {
+        "shell": [
+          {
+            "shell": "printf 'demo-ok\\n'"
+          },
+          {
+            "shell": "grep -Hn 'pub fn add' crates/demo/src/lib.rs"
+          }
+        ],
+        "navrust_tools": [
+          {
+            "navrust": {
+              "tool": "definition",
+              "args": {
+                "target": {
+                  "symbol": "add"
+                },
+                "glob": "crates/demo/src/**"
+              }
+            }
+          }
+        ],
+        "navrust_context": [
+          {
+            "navrust": {
+              "tool": "context",
+              "args": {
+                "target": {
+                  "symbol": "add"
+                },
+                "include": [
+                  "signature"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "demo-greet-symbol",
+      "title": "Find the demo greet function",
+      "question": "Which file defines `greet`, and what is its signature?",
+      "expected": [
+        {
+          "label": "greet file",
+          "needle": "crates/demo/src/lib.rs"
+        },
+        {
+          "label": "greet symbol",
+          "needle": "greet"
+        }
+      ],
+      "arms": {
+        "shell": [
+          {
+            "shell": "grep -Hn 'fn greet' crates/demo/src/lib.rs"
+          }
+        ],
+        "navrust_tools": [
+          {
+            "navrust": {
+              "tool": "definition",
+              "args": {
+                "target": {
+                  "symbol": "greet"
+                }
+              }
+            }
+          }
+        ],
+        "navrust_context": [
+          {
+            "navrust": {
+              "tool": "context",
+              "args": {
+                "target": {
+                  "symbol": "greet"
+                },
+                "include": [
+                  "signature"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

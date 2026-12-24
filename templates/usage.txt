@@ -1,0 +1,16 @@
+navrust {version} — token-efficient semantic/structural navigation for Rust codebases
+
+USAGE:
+  navrust serve [--detach | -d]                   start the daemon (foreground, or detached in a new session)
+  navrust daemon start|stop|status                manage the detached daemon
+  navrust mcp                                     stdio MCP frontend (spawned by OpenCode)
+  navrust call <tool> '<json-args>'               debug CLI, e.g. navrust call outline '{"path":"src/lib.rs"}'
+  navrust gain [--since <dur>] [--format json]
+                                                  aggregate JSONL logs (durations: 30m, 24h, 7d, 1w)
+  navrust init [--force]                          write a commented navrust.toml template at the workspace root
+  navrust --version | --help
+
+TOOLS: outline, symbol_search, definition, references, symbol_source, callers, callees, implementations, context, impact, module_tree, dependencies, diff_context, text_search, changes_since
+ENV: NAVRUST_CONFIG, NAVRUST_SOCKET, NAVRUST_ROOT, NAVRUST_RACLI_BIN, NAVRUST_AUTO_START, RACLI_UNIX_SOCKET (racli, via the library client)
+CONFIG: navrust.toml at workspace root (or NAVRUST_CONFIG exact path); restart daemon + MCP frontend after editing
+Logs: <logging.dir or $XDG_STATE_HOME/navrust or ~/.local/state/navrust>/<root-hash>/<YYYY-MM-DD>.jsonl
