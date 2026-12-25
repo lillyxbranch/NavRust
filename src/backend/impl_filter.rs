@@ -87,37 +87,33 @@ mod tests {
     #[test]
     fn derive_rows_are_filtered_and_duplicates_removed() {
         let rows = vec![
-            row("crates/core/src/entropy.rs", 156, "impl StreamIdentity"),
+            row("crates/demo/src/widget.rs", 156, "impl Widget"),
             row(
-                "crates/core/src/entropy.rs",
+                "crates/demo/src/widget.rs",
                 150,
                 "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]",
             ),
             row(
-                "crates/core/src/entropy.rs",
+                "crates/demo/src/widget.rs",
                 150,
                 "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]",
             ),
-            row("crates/core/src/entropy.rs", 58, "impl SeededEntropy"),
+            row("crates/demo/src/widget.rs", 58, "impl Gadget"),
             row(
-                "crates/core/src/entropy.rs",
+                "crates/demo/src/widget.rs",
                 57,
                 "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]",
             ),
-            row(
-                "crates/core/src/entropy.rs",
-                70,
-                "impl Iterator for SeededEntropy",
-            ),
+            row("crates/demo/src/widget.rs", 70, "impl Iterator for Gadget"),
         ];
         let kept = filter_implementation_rows(rows);
         let lines: Vec<&str> = kept.iter().map(|r| r.rendered.as_str()).collect();
         assert_eq!(
             lines,
             vec![
-                "crates/core/src/entropy.rs:157:1: impl StreamIdentity",
-                "crates/core/src/entropy.rs:59:1: impl SeededEntropy",
-                "crates/core/src/entropy.rs:71:1: impl Iterator for SeededEntropy",
+                "crates/demo/src/widget.rs:157:1: impl Widget",
+                "crates/demo/src/widget.rs:59:1: impl Gadget",
+                "crates/demo/src/widget.rs:71:1: impl Iterator for Gadget",
             ]
         );
     }
@@ -126,14 +122,14 @@ mod tests {
     fn identical_snippets_on_different_lines_are_both_kept() {
         let rows = vec![
             row(
-                "crates/core/src/entropy.rs",
+                "crates/demo/src/widget.rs",
                 113,
-                "fn fill(&mut self, buffer: &mut [u8]) -> Result<(), EntropyError> {",
+                "fn update(&mut self, buffer: &mut [u8]) -> Result<(), DemoError> {",
             ),
             row(
-                "crates/core/src/entropy.rs",
+                "crates/demo/src/widget.rs",
                 273,
-                "fn fill(&mut self, buffer: &mut [u8]) -> Result<(), EntropyError> {",
+                "fn update(&mut self, buffer: &mut [u8]) -> Result<(), DemoError> {",
             ),
         ];
         let kept = filter_implementation_rows(rows);
@@ -142,48 +138,40 @@ mod tests {
 
     #[test]
     fn macro_argument_rows_are_filtered() {
-        assert!(is_macro_argument_snippet("Volume,"));
-        assert!(is_macro_argument_snippet("Open"));
-        assert!(is_macro_argument_snippet("Low(value)"));
+        assert!(is_macro_argument_snippet("Alpha,"));
+        assert!(is_macro_argument_snippet("Widget"));
+        assert!(is_macro_argument_snippet("Beta(value)"));
         assert!(is_macro_argument_snippet(
-            "field_source!(Low, low, \"source.low\", \"The bar's low price as one scalar.\");"
+            "make_widget!(Beta, beta, \"demo.beta\", \"A demo beta value.\");"
         ));
-        assert!(!is_macro_argument_snippet("impl Indicator for Open"));
-        assert!(!is_macro_argument_snippet("pub struct Open;"));
+        assert!(!is_macro_argument_snippet("impl Marker for Gadget"));
+        assert!(!is_macro_argument_snippet("pub struct Widget;"));
         let rows = vec![
-            row("crates/sdk/src/indicator/trend/flow.rs", 166, "Open,"),
-            row("crates/sdk/src/indicator/trend/flow.rs", 172, "High,"),
-            row(
-                "crates/sdk/src/indicator/trend/flow.rs",
-                258,
-                "impl Indicator for Sum",
-            ),
+            row("crates/demo/src/types.rs", 166, "Alpha,"),
+            row("crates/demo/src/types.rs", 172, "Beta,"),
+            row("crates/demo/src/types.rs", 258, "impl Marker for Gadget"),
         ];
         let kept = filter_implementation_rows(rows);
         assert_eq!(kept.len(), 1);
         assert_eq!(
             kept[0].rendered,
-            "crates/sdk/src/indicator/trend/flow.rs:259:1: impl Indicator for Sum"
+            "crates/demo/src/types.rs:259:1: impl Marker for Gadget"
         );
     }
 
     #[test]
     fn type_alias_self_rows_are_filtered_but_real_references_kept() {
         let rows = vec![
-            row(
-                "crates/sdk/src/component.rs",
-                372,
-                "pub risk: Vec<RiskRegistration>,",
-            ),
-            row("crates/sdk/src/component.rs", 298, "Self {"),
-            row("crates/sdk/src/component.rs", 299, "Self"),
-            row("crates/sdk/src/component.rs", 326, ") -> Self {"),
+            row("crates/demo/src/types.rs", 372, "pub items: Vec<Marker>,"),
+            row("crates/demo/src/types.rs", 298, "Self {"),
+            row("crates/demo/src/types.rs", 299, "Self"),
+            row("crates/demo/src/types.rs", 326, ") -> Self {"),
         ];
         let kept = filter_type_alias_self_rows(rows);
         let lines: Vec<&str> = kept.iter().map(|r| r.rendered.as_str()).collect();
         assert_eq!(
             lines,
-            vec!["crates/sdk/src/component.rs:373:1: pub risk: Vec<RiskRegistration>,"]
+            vec!["crates/demo/src/types.rs:373:1: pub items: Vec<Marker>,"]
         );
     }
 }

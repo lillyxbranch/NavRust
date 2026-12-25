@@ -274,23 +274,23 @@ mod tests {
     fn ambiguous_symbol_error_lists_candidates() {
         let cands = vec![
             Candidate {
-                name: "HoldoutGrant".into(),
+                name: "Report".into(),
                 kind: "STRUCT".into(),
-                path: "crates/store/src/runs.rs".into(),
+                path: "crates/demo/src/report.rs".into(),
                 line: 807,
             },
             Candidate {
-                name: "StoreError::HoldoutGrant".into(),
+                name: "AppError::Report".into(),
                 kind: "ENUM_MEMBER".into(),
-                path: "crates/store/src/error.rs".into(),
+                path: "crates/demo/src/errors.rs".into(),
                 line: 234,
             },
         ];
-        let e = format_ambiguous("HoldoutGrant", &cands);
+        let e = format_ambiguous("Report", &cands);
         assert_eq!(e.code, CODE_AMBIGUOUS);
-        assert!(e.message.contains("runs.rs:807"));
-        assert!(e.message.contains("error.rs:234"));
-        assert!(e.message.contains("StoreError::HoldoutGrant"));
+        assert!(e.message.contains("report.rs:807"));
+        assert!(e.message.contains("errors.rs:234"));
+        assert!(e.message.contains("AppError::Report"));
         assert!(e.hint.contains("kind") && e.hint.contains("glob"));
     }
 }

@@ -95,13 +95,13 @@ mod tests {
 
     #[test]
     fn hover_signature_drops_module_labels_and_duplicates() {
-        let hover = "\n```rust\nfinancial_reference\nfn charge_ppb(base: Minor, ppb: i64) -> Minor\n```\n\n```rust\ngreencurve_cli\n```\n\n```rust\npub struct Open\npub struct Open\n```\n\n```rust\nexample_crate::widget::Widget\n```\n";
+        let hover = "\n```rust\nexample_mod\nfn scale_value(base: i64, factor: i64) -> i64\n```\n\n```rust\ndemo_cli\n```\n\n```rust\npub struct Widget\npub struct Widget\n```\n\n```rust\ndemo_crate::widget::Widget\n```\n";
         let sig = extract_hover_signature(hover);
         assert_eq!(
             sig,
             vec![
-                "fn charge_ppb(base: Minor, ppb: i64) -> Minor",
-                "pub struct Open"
+                "fn scale_value(base: i64, factor: i64) -> i64",
+                "pub struct Widget"
             ]
         );
     }

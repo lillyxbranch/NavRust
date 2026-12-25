@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn source_page_with_no_source_lines_keeps_header_and_adds_note() {
         let col = SourceCollection {
-            headers: vec!["src/open.rs:167:5 Open [STRUCT]".to_string()],
+            headers: vec!["src/widget.rs:167:5 Widget [STRUCT]".to_string()],
             lines: Vec::new(),
             source_text_for_hash: String::new(),
         };
@@ -481,7 +481,7 @@ mod tests {
         assert!(out.text.starts_with("total: 0\n"), "{}", out.text);
         assert!(out.text.contains("showing: 0 of 0\n"), "{}", out.text);
         assert!(
-            out.text.contains("src/open.rs:167:5 Open [STRUCT]"),
+            out.text.contains("src/widget.rs:167:5 Widget [STRUCT]"),
             "{}",
             out.text
         );

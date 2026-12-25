@@ -23,7 +23,7 @@ pub(crate) fn strip_generic_args(segment: &str) -> &str {
 }
 
 /// Last segment of a `Type::member` / `a::b::Type::member` qualifier, with
-/// generic arguments removed (`ComponentRegistration<T>` -> `ComponentRegistration`).
+/// generic arguments removed (`Gadget<T>` -> `Gadget`).
 pub(crate) fn qualifier_last_segment(symbol: &str) -> Option<&str> {
     let (qualifier, _leaf) = symbol.rsplit_once("::")?;
     let segment = qualifier.rsplit("::").next()?;

@@ -121,8 +121,8 @@ fn range_contains(range: &LspRange, line: u32, character: u32) -> bool {
 }
 
 /// Normalize an impl-block wrapper name from document symbols into the
-/// underlying type name: `impl EntropyStream` -> `EntropyStream`,
-/// `impl<T> Measure<T>` -> `Measure<T>`, `impl Trait for Type` -> `Type`.
+/// underlying type name: `impl Widget` -> `Widget`,
+/// `impl<T> Wrapper<T>` -> `Wrapper<T>`, `impl Trait for Type` -> `Type`.
 pub(crate) fn clean_container_name(name: &str) -> String {
     let mut s = name.trim();
     if let Some(rest) = s.strip_prefix("impl") {
@@ -378,8 +378,8 @@ mod tests {
 
     #[test]
     fn container_names_strip_impl_wrappers_and_traits() {
-        assert_eq!(clean_container_name("impl EntropyStream"), "EntropyStream");
-        assert_eq!(clean_container_name("impl<T> Measure<T>"), "Measure<T>");
+        assert_eq!(clean_container_name("impl Widget"), "Widget");
+        assert_eq!(clean_container_name("impl<T> Wrapper<T>"), "Wrapper<T>");
         assert_eq!(clean_container_name("impl Display for Widget"), "Widget");
         assert_eq!(clean_container_name("Widget"), "Widget");
     }

@@ -274,7 +274,7 @@ Targets are `{"symbol":"Widget::render"}` XOR
 than one distinct definition yields `AMBIGUOUS` (up to 10 candidates `name [kind] path:line`, hint
 to add `kind`/`glob` or use a position); zero yields `NOT_FOUND`. Qualified symbol names
 (`Type::member` or `a::b::Type::member`) require the resolved definition's immediate container to
-match the qualifier's last segment (generic arguments like `ComponentRegistration<T>` are stripped).
+match the qualifier's last segment (generic arguments like `Gadget<T>` are stripped).
 If the first attempt has no matching container, NavRust resolves the leaf name once and retries the
 qualifier filter; otherwise `NOT_FOUND` lists the rejected candidates. Re-export (`use` / `pub use`)
 sites are excluded from symbol-target definitions, including multi-line use trees.

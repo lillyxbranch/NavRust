@@ -234,13 +234,13 @@ mod tests {
 
     #[test]
     fn type_alias_and_type_parameter_lines_are_distinguished() {
-        assert!(looks_like_type_alias_line("pub type Risk = Option<f64>;"));
-        assert!(looks_like_type_alias_line("pub(crate) type Rate = i64;"));
+        assert!(looks_like_type_alias_line("pub type Alias = Option<f64>;"));
+        assert!(looks_like_type_alias_line("pub(crate) type Alias = i64;"));
         assert!(looks_like_type_alias_line("type Local = u32;"));
         assert!(!looks_like_type_alias_line("pub struct Type;"));
         assert!(!looks_like_type_alias_line("let type_name = 1;"));
         assert_eq!(
-            effective_symbol_kind("TYPE_PARAMETER", Some("pub type Risk = Option<f64>;")),
+            effective_symbol_kind("TYPE_PARAMETER", Some("pub type Alias = Option<f64>;")),
             "TYPE_ALIAS"
         );
         assert_eq!(
@@ -248,7 +248,7 @@ mod tests {
             "TYPE_PARAMETER"
         );
         assert_eq!(
-            effective_symbol_kind("FUNCTION", Some("macro_rules! field_source {")),
+            effective_symbol_kind("FUNCTION", Some("macro_rules! make_widget {")),
             "MACRO"
         );
         assert_eq!(effective_symbol_kind("function", None), "FUNCTION");

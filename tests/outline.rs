@@ -551,7 +551,7 @@ fn outline_macro_rules_source_adds_non_counted_note() {
     let root = dir.path();
     std::fs::write(
         root.join("macros.rs"),
-        "macro_rules! field_source { ($name:ident) => {}; }\npub struct Real;\n",
+        "macro_rules! make_widget { ($name:ident) => {}; }\npub struct Widget;\n",
     )
     .unwrap();
     let opts = OutlineOptions::default();

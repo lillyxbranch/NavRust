@@ -473,21 +473,16 @@ mod tests {
 
     #[test]
     fn check_resolved_ambiguity_and_notfound() {
-        let one = vec![mk_target(
-            "HoldoutGrant",
-            "STRUCT",
-            "file:///x/runs.rs",
-            806,
-        )];
-        assert!(check_resolved(Some("HoldoutGrant"), &one, &[]).is_ok());
+        let one = vec![mk_target("Report", "STRUCT", "file:///x/report.rs", 806)];
+        assert!(check_resolved(Some("Report"), &one, &[]).is_ok());
         let mut two = vec![
-            mk_target("HoldoutGrant", "STRUCT", "file:///x/runs.rs", 806),
-            mk_target("HoldoutGrant", "ENUM_MEMBER", "file:///x/error.rs", 233),
+            mk_target("Report", "STRUCT", "file:///x/report.rs", 806),
+            mk_target("Report", "ENUM_MEMBER", "file:///x/errors.rs", 233),
         ];
-        two[1].file_path = "/x/error.rs".into();
-        let e = check_resolved(Some("HoldoutGrant"), &two, &[]).unwrap_err();
+        two[1].file_path = "/x/errors.rs".into();
+        let e = check_resolved(Some("Report"), &two, &[]).unwrap_err();
         assert_eq!(e.code, CODE_AMBIGUOUS);
-        assert!(e.message.contains("807") || e.message.contains("runs.rs"));
+        assert!(e.message.contains("807") || e.message.contains("report.rs"));
         let e2 = check_resolved(Some("Nope"), &[], &["no symbol named Nope".into()]).unwrap_err();
         assert_eq!(e2.code, CODE_NOT_FOUND);
     }

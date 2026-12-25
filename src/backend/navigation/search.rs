@@ -498,7 +498,7 @@ mod tests {
         let flat_items = vec![
             flat("value", "METHOD", Some("Beta"), 0),
             flat("value", "METHOD", Some("Alpha"), 1),
-            flat("value", "METHOD", Some("ComponentRegistration<T>"), 2),
+            flat("value", "METHOD", Some("Gadget<T>"), 2),
             flat("value", "FUNCTION", None, 3),
             flat("value_extra", "METHOD", Some("Alpha"), 4),
         ];
@@ -513,10 +513,10 @@ mod tests {
         let symbols = extract_search_symbols(Some(&flat_response(vec![flat(
             "value",
             "METHOD",
-            Some("ComponentRegistration<T>"),
+            Some("Gadget<T>"),
             5,
         )])));
-        let ordered = process_search_symbols(symbols, "ComponentRegistration::value", None, None);
+        let ordered = process_search_symbols(symbols, "Gadget::value", None, None);
         assert_eq!(ordered.len(), 1);
 
         let symbols = extract_search_symbols(Some(&nested_response(vec![nested(
