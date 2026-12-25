@@ -2,7 +2,7 @@ use super::protocol::handle_request_with_config;
 use crate::config::{auto_start_enabled, LoadedConfig};
 use crate::core::{socket_path_for, NResult, CODE_DAEMON_DOWN};
 use crate::daemon::{daemon_call, probe_daemon, start_detached_with_config};
-use crate::logline;
+use crate::event_log;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -117,7 +117,7 @@ fn auto_start_daemon(
     match start_detached_with_config(root.to_path_buf(), &loaded.config) {
         Ok(_) => Ok(()),
         Err(start_err) => {
-            logline!("[navrust mcp] auto-start failed: {start_err}");
+            event_log!("[navrust mcp] auto-start failed: {start_err}");
             Err(())
         }
     }
@@ -198,7 +198,7 @@ pub(super) async fn run(root: PathBuf) -> i32 {
     let loaded = match LoadedConfig::load_with_workspace_root(&root) {
         Ok(loaded) => loaded,
         Err(e) => {
-            logline!("[navrust mcp] {e}");
+            event_log!("[navrust mcp] {e}");
             return 1;
         }
     };

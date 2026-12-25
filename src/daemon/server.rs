@@ -6,7 +6,7 @@ use super::protocol::{
 use crate::backend::{execute_tool, BackendState, ToolOutcome};
 use crate::config::LoadedConfig;
 use crate::core::{resolve_root, socket_path_for, target_summary, NavError, CODE_PROTOCOL_ERROR};
-use crate::logline;
+use crate::event_log;
 use serde_json::{json, Value};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -226,7 +226,7 @@ async fn prepare_serve(root: PathBuf, loaded: LoadedConfig) -> Result<ServeSetup
             ))
         }
     };
-    logline!(
+    event_log!(
         "[navrust] serving root={} socket={} pid={}",
         root.display(),
         socket.display(),
@@ -264,7 +264,7 @@ async fn handle_accept(
             });
         }
         Err(e) => {
-            logline!("[navrust] accept error: {e}");
+            event_log!("[navrust] accept error: {e}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -279,8 +279,8 @@ async fn run_accept_loop(
 ) {
     loop {
         tokio::select! {
-            _ = sigterm.recv() => { logline!("[navrust] SIGTERM received"); break; }
-            _ = sigint.recv() => { logline!("[navrust] SIGINT received"); break; }
+            _ = sigterm.recv() => { event_log!("[navrust] SIGTERM received"); break; }
+            _ = sigint.recv() => { event_log!("[navrust] SIGINT received"); break; }
             accepted = listener.accept() => handle_accept(accepted, &state, &root).await,
         }
     }
@@ -290,7 +290,7 @@ async fn serve_async(root: PathBuf, loaded: LoadedConfig) -> i32 {
     let setup = match prepare_serve(root, loaded).await {
         Ok(s) => s,
         Err(e) => {
-            logline!("{e}");
+            event_log!("{e}");
             return 1;
         }
     };
@@ -305,19 +305,19 @@ async fn serve_async(root: PathBuf, loaded: LoadedConfig) -> i32 {
     {
         Ok(s) => s,
         Err(e) => {
-            logline!("{e}");
+            event_log!("{e}");
             return 1;
         }
     };
     let mut sigint = match install_signal(tokio::signal::unix::SignalKind::interrupt(), "SIGINT") {
         Ok(s) => s,
         Err(e) => {
-            logline!("{e}");
+            event_log!("{e}");
             return 1;
         }
     };
     if let Err(e) = write_pid_file(&pid_path, std::process::id()) {
-        logline!(
+        event_log!(
             "[navrust] cannot write pid file {}: {e}",
             pid_path.display()
         );
@@ -327,7 +327,7 @@ async fn serve_async(root: PathBuf, loaded: LoadedConfig) -> i32 {
     state.shutdown_child().await;
     let _ = std::fs::remove_file(&socket);
     remove_pid_file_if_current(&pid_path, std::process::id());
-    logline!("[navrust] stopped");
+    event_log!("[navrust] stopped");
     0
 }
 
@@ -339,7 +339,7 @@ pub fn serve_with_root(root: PathBuf) -> i32 {
     let loaded = match LoadedConfig::load_with_workspace_root(&root) {
         Ok(loaded) => loaded,
         Err(e) => {
-            logline!("[navrust] {e}");
+            event_log!("[navrust] {e}");
             return 1;
         }
     };
@@ -349,7 +349,7 @@ pub fn serve_with_root(root: PathBuf) -> i32 {
     {
         Ok(rt) => rt,
         Err(e) => {
-            logline!("[navrust] cannot build runtime: {e}");
+            event_log!("[navrust] cannot build runtime: {e}");
             return 1;
         }
     };

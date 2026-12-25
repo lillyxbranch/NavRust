@@ -1,10 +1,11 @@
 use super::resolve::{invalid_position_error, is_invalid_position_error};
 use super::{timeout_error, BackendPhase, BackendState, Ctx, NResult};
 use crate::core::NavError;
-use crate::logline;
+use crate::event_log;
+use crate::output::strip_ansi_escapes;
 use racli::backend_status::BackendStatus;
 use racli::client::{Client, ClientError};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command as TCommand};
@@ -31,7 +32,7 @@ impl BackendState {
                 Some(c)
             }
             Err(e) => {
-                logline!("[navrust] failed to spawn racli server: {e}");
+                event_log!("[navrust] failed to spawn racli server: {e}");
                 None
             }
         }
@@ -95,7 +96,7 @@ impl BackendState {
             Ok(reply) => reply,
             Err(_) => {
                 if self.status_log.should_log(BackendPhase::Connecting) {
-                    logline!(
+                    event_log!(
                         "[navrust] waiting for racli server at {}",
                         self.racli_socket.display()
                     );
@@ -106,14 +107,14 @@ impl BackendState {
         match &reply.backend {
             BackendStatus::Ready => {
                 if self.status_log.should_log(BackendPhase::Ready) {
-                    logline!("[navrust] racli backend ready");
+                    event_log!("[navrust] racli backend ready");
                 }
                 Ok(ReadyState::Ready)
             }
             BackendStatus::Unknown => Ok(ReadyState::Ready),
             BackendStatus::Indexing => {
                 if self.status_log.should_log(BackendPhase::Indexing) {
-                    logline!("[navrust] racli backend indexing; waiting for ready (up to 120s)");
+                    event_log!("[navrust] racli backend indexing; waiting for ready (up to 120s)");
                 }
                 Ok(ReadyState::Retry)
             }
@@ -154,7 +155,7 @@ impl BackendState {
             return Err(map_rpc_error(&e));
         }
         ctx.restarted = true;
-        logline!("[navrust] racli rpc unavailable ({e}); restarting server once");
+        event_log!("[navrust] racli rpc unavailable ({e}); restarting server once");
         self.restart_child().await;
         Ok(())
     }
@@ -194,7 +195,7 @@ impl BackendState {
                     )));
                 }
                 BackendStatus::Indexing if attempt == 0 => {
-                    logline!("[navrust] reply arrived while backend still indexing; re-waiting");
+                    event_log!("[navrust] reply arrived while backend still indexing; re-waiting");
                     continue;
                 }
                 _ => return Ok(reply),
@@ -204,13 +205,23 @@ impl BackendState {
     }
 }
 
-pub(crate) fn should_forward_racli_stderr_line(line: &str) -> bool {
-    !line
+/// Format one racli stderr line for forwarding, or `None` for the benign
+/// notify noise. `color` keeps racli's ANSI escapes when stderr is a TTY;
+/// otherwise escapes are stripped.
+pub(crate) fn format_racli_stderr_line(line: &str, color: bool) -> Option<String> {
+    let stripped = strip_ansi_escapes(line);
+    if stripped
         .trim_end()
         .ends_with("WARN notify error: No path was found.")
+    {
+        return None;
+    }
+    let content = if color { line } else { stripped.as_str() };
+    Some(format!("[racli] {}", content))
 }
 
 async fn forward_racli_stderr(stderr: tokio::process::ChildStderr) {
+    let color = std::io::stderr().is_terminal();
     let mut reader = tokio::io::BufReader::new(stderr);
     let mut buf: Vec<u8> = Vec::new();
     loop {
@@ -218,12 +229,13 @@ async fn forward_racli_stderr(stderr: tokio::process::ChildStderr) {
         match reader.read_until(b'\n', &mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                if !should_forward_racli_stderr_line(&String::from_utf8_lossy(&buf)) {
+                let text = String::from_utf8_lossy(&buf);
+                let Some(output) = format_racli_stderr_line(&text, color) else {
                     continue;
-                }
+                };
                 let stderr = std::io::stderr();
                 let mut lock = stderr.lock();
-                let _ = lock.write_all(&buf);
+                let _ = lock.write_all(output.as_bytes());
                 let _ = lock.flush();
             }
         }
@@ -248,27 +260,59 @@ fn snippet(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_rpc_error, should_forward_racli_stderr_line};
+    use super::{format_racli_stderr_line, map_rpc_error};
     use crate::core::{CODE_BACKEND_FAILED, CODE_INVALID_TARGET};
     use racli::client::ClientError;
 
     #[test]
     fn racli_stderr_filter_drops_only_benign_notify_noise() {
-        assert!(!should_forward_racli_stderr_line(
-            "2026-12-25T02:46:26.859228263+05:30  WARN notify error: No path was found."
-        ));
-        assert!(!should_forward_racli_stderr_line(
-            "WARN notify error: No path was found.\n"
-        ));
-        assert!(should_forward_racli_stderr_line(
-            "2026-12-25T02:46:26+05:30  WARN notify error: No path was found. about [/tmp/x]"
-        ));
-        assert!(should_forward_racli_stderr_line(
-            "2026-12-25T02:46:26+05:30 ERROR notify error: No path was found."
-        ));
-        assert!(should_forward_racli_stderr_line(
-            "2026-12-25T02:46:26+05:30  WARN something else"
-        ));
+        assert!(format_racli_stderr_line(
+            "2026-12-25T02:46:26.859228263+05:30  WARN notify error: No path was found.",
+            false
+        )
+        .is_none());
+        assert!(
+            format_racli_stderr_line("WARN notify error: No path was found.\n", false).is_none()
+        );
+        assert!(format_racli_stderr_line(
+            "\x1b[33m2026-12-25T03:50:07.431350Z  WARN notify error: No path was found.\x1b[0m\n",
+            false
+        )
+        .is_none());
+        assert!(format_racli_stderr_line(
+            "\x1b[33m2026-12-25T03:50:07.431350Z  WARN notify error: No path was found.\x1b[0m\n",
+            true
+        )
+        .is_none());
+        assert!(format_racli_stderr_line(
+            "2026-12-25T02:46:26+05:30  WARN notify error: No path was found. about [/tmp/x]",
+            false
+        )
+        .is_some());
+        assert!(format_racli_stderr_line(
+            "2026-12-25T02:46:26+05:30 ERROR notify error: No path was found.",
+            false
+        )
+        .is_some());
+        assert!(
+            format_racli_stderr_line("2026-12-25T02:46:26+05:30  WARN something else", false)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn racli_stderr_format_prefixes_and_respects_color() {
+        let colored = format_racli_stderr_line("\x1b[32m INFO\x1b[0m racli hello\n", true)
+            .expect("non-noise line");
+        assert_eq!(colored, "[racli] \x1b[32m INFO\x1b[0m racli hello\n");
+        let plain = format_racli_stderr_line("\x1b[32m INFO\x1b[0m racli hello\n", false)
+            .expect("non-noise line");
+        assert_eq!(plain, "[racli]  INFO racli hello\n");
+        assert!(!plain.contains('\x1b'));
+        assert_eq!(
+            format_racli_stderr_line("racli hello", false).as_deref(),
+            Some("[racli] racli hello")
+        );
     }
 
     #[test]

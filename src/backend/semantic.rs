@@ -9,7 +9,7 @@ use crate::core::{
     classify_group_at_with_globs, is_bench_path, normalize_symbol_kind, parse_target,
     path_to_file_uri, NResult, Target, TestGlobs, TestRange, GROUP_ORDER,
 };
-use crate::logline;
+use crate::event_log;
 use racli::client::Client;
 use racli::definition_details::{definition_details, hover_text};
 use racli::racli_backend::RacliBackend;
@@ -320,7 +320,7 @@ pub(crate) async fn collect_hover_text(
         .await
         .map_err(|_| timeout_error())?;
         for e in &derrs {
-            logline!("[navrust] definition_details: {e}");
+            event_log!("[navrust] definition_details: {e}");
         }
         if let Some(h) = details.hover {
             return Ok(Some(h));

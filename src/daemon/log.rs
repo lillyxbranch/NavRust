@@ -1,6 +1,6 @@
 use crate::backend::ToolOutcome;
 use crate::config::{state_dir_for_config, NavConfig};
-use crate::logline;
+use crate::event_log;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ pub fn append_log_with_config(root: &Path, config: &NavConfig, record: &Value) {
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let path = state_dir.join(format!("{}.jsonl", date));
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
-        logline!("[navrust] cannot create log dir: {e}");
+        event_log!("[navrust] cannot create log dir: {e}");
         return;
     }
     let mut line = match serde_json::to_string(record) {
@@ -96,7 +96,7 @@ pub fn append_log_with_config(root: &Path, config: &NavConfig, record: &Value) {
     };
     match write_result {
         Ok(()) => maybe_prune_logs_on_rollover(&state_dir, config.logging.retention_days),
-        Err(e) => logline!("[navrust] cannot write log {}: {e}", path.display()),
+        Err(e) => event_log!("[navrust] cannot write log {}: {e}", path.display()),
     }
 }
 

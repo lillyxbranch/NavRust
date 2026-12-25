@@ -37,7 +37,7 @@ pub fn run_mcp_with_root(root: PathBuf) -> i32 {
     {
         Ok(rt) => rt,
         Err(e) => {
-            crate::logline!("[navrust mcp] cannot build runtime: {e}");
+            crate::event_log!("[navrust mcp] cannot build runtime: {e}");
             return 1;
         }
     };

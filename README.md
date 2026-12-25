@@ -38,7 +38,7 @@ cargo build --release --locked
 cargo install --path . --locked
 ```
 
-This installs `navrust` (version from `Cargo.toml`, currently `0.1.3`). `navrust --help` prints the
+This installs `navrust` (version from `Cargo.toml`, currently `0.1.4`). `navrust --help` prints the
 usage summary and exits 0.
 
 ## Quick start
@@ -225,7 +225,7 @@ Every request must carry `params._meta` with:
 Missing or malformed required fields return JSON-RPC `-32602`. An unsupported version returns
 `-32022` (`UnsupportedProtocolVersionError`) with `error.data = {"supported": ["2026-07-28"],
 "requested": "<client value>"}`. Every result includes `_meta["io.modelcontextprotocol/serverInfo"]
-= {"name": "navrust", "version": "0.1.3"}`.
+= {"name": "navrust", "version": "0.1.4"}`.
 
 - **`server/discover`** returns `resultType: "complete"`, `supportedVersions: ["2026-07-28"]`,
   `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`, `instructions` (from
@@ -407,6 +407,13 @@ bodies), `raw_chars`, `returned_chars`, `truncated`, `latency_ms`, `error_code` 
 records use `returned_chars: 0`, `truncated: false`, and the error code. Detached daemons keep
 output in `daemon.log` and pid in `daemon.pid` under the same `<root-hash>/`.
 
+NavRust daemon and MCP event lines are UTC-timestamped as
+`YYYY-MM-DDTHH:MM:SS.ffffffZ [navrust] ...` (`[navrust mcp] ...` in the MCP frontend); one-shot CLI
+output and errors remain plain and un-timestamped. Forwarded `racli` stderr lines are prefixed
+`[racli] ` and keep racli's own timestamps. The benign `WARN notify error: No path was found.` line
+is filtered out; ANSI color escapes are stripped when stderr is not a TTY (for example `daemon.log`)
+and kept when stderr is a terminal.
+
 `raw_chars` is uniformly the length of the rendered pre-budget text (all item lines before
 pagination/shaping); for `text_search` it is the sum of matched line lengths described above; on
 backend failure it is 0.
@@ -497,7 +504,7 @@ cargo test --locked
 cargo install --path . --locked
 ```
 
-`cargo test --locked` currently runs **146 tests**: 53 library unit, 5 main-binary unit, 88
+`cargo test --locked` currently runs **152 tests**: 58 library unit, 5 main-binary unit, 89
 integration and 0 doc tests. Install `protoc` before building (see [Requirements](#requirements)).
 
 ## Limitations and non-goals

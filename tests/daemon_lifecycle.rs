@@ -25,12 +25,16 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
+        Self::with_fake_racli("#!/bin/sh\nexec sleep 60\n")
+    }
+
+    fn with_fake_racli(script: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let state_home = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
         common::write(&root, "src/lib.rs", "pub fn needle() {}\n");
         let fake_racli = dir.path().join("fake-racli.sh");
-        std::fs::write(&fake_racli, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::write(&fake_racli, script).unwrap();
         let mut perms = std::fs::metadata(&fake_racli).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&fake_racli, perms).unwrap();
@@ -372,4 +376,69 @@ fn mcp_auto_start_disabled_returns_daemon_down_and_creates_nothing() {
     assert!(!s.socket.exists());
     assert!(!s.pid_path.exists());
     assert!(!s.state_dir.join("daemon.log").exists());
+}
+
+fn wait_for_log_contains(path: &Path, needle: &str) -> String {
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if text.contains(needle) {
+                return text;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn is_utc_micros_timestamp(ts: &str) -> bool {
+    ts.len() == 27
+        && ts.ends_with('Z')
+        && ts.as_bytes().get(19) == Some(&b'.')
+        && ts[20..26].chars().all(|c| c.is_ascii_digit())
+        && chrono::DateTime::parse_from_rfc3339(ts).is_ok()
+}
+
+#[test]
+fn detached_daemon_log_timestamps_events_and_cleans_racli_stderr() {
+    let s = Scratch::with_fake_racli(
+        "#!/bin/sh\nprintf '\\033[31mracli hello\\033[0m\\n' >&2\nprintf '2026-12-25T03:50:07.431350Z  WARN notify error: No path was found.\\n' >&2\nexec sleep 60\n",
+    );
+    let _guard = KillGuard(s.pid_path.clone());
+
+    let out = s.run(&["serve", "--detach"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = wait_for_log_contains(&s.log_path, "[racli] racli hello");
+
+    let stop = s.run(&["daemon", "stop"]);
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(!s.socket.exists());
+
+    let log = std::fs::read_to_string(&s.log_path).unwrap();
+    assert!(log.contains("[racli] racli hello"), "{log}");
+    assert!(!log.contains('\u{1b}'), "ANSI escape leaked: {log:?}");
+    assert!(
+        !log.contains("notify error: No path was found."),
+        "noise line was not filtered: {log}"
+    );
+    let serving = log
+        .lines()
+        .find(|l| l.contains("[navrust] serving root="))
+        .unwrap_or_else(|| panic!("missing serving line: {log}"));
+    let (ts, _) = serving.split_once(' ').unwrap();
+    assert!(
+        is_utc_micros_timestamp(ts),
+        "serving line must start with UTC microsecond timestamp: {serving}"
+    );
 }

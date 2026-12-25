@@ -9,7 +9,7 @@ use crate::core::{
     path_to_file_uri, query_hash, sha256_hex, shape_page, NResult, NavError, OversizePolicy,
     ShapeRequest, Target,
 };
-use crate::logline;
+use crate::event_log;
 use racli::client::Client;
 use racli::definition_details::{definition_details, hover_text, numbered_source};
 use racli::racli_backend::RacliBackend;
@@ -103,7 +103,7 @@ impl SourceCollector<'_> {
         .await
         .map_err(|_| timeout_error())?;
         for e in &derrs {
-            logline!("[navrust] definition_details: {e}");
+            event_log!("[navrust] definition_details: {e}");
         }
         if let Some(src) = &details.source {
             self.found_source = true;
@@ -239,7 +239,7 @@ async fn append_hover_lines(
     .await
     .map_err(|_| timeout_error())?;
     for e in &derrs {
-        logline!("[navrust] definition_details: {e}");
+        event_log!("[navrust] definition_details: {e}");
     }
     let Some(h) = &details.hover else {
         return Ok(());
