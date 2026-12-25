@@ -151,6 +151,7 @@ pub(crate) async fn tool_changes_since(
         item_groups: Some(&groups),
         group_summary: None,
         header_lines: &headers,
+        footer_lines: &[],
         max_chars: q.max,
         cursor_raw: q.cursor.as_deref(),
         qhash: &qh,

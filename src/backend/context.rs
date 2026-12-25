@@ -1,7 +1,8 @@
 use crate::backend::{
-    collect_call_walk, collect_hover_text, collect_implementations_for_site,
-    collect_references_for_site, collect_source_lines, extract_hover_documentation,
-    hover_signature_lines, resolve_checked, BackendState, Ctx, ToolOutcome,
+    call_hierarchy_type_note, collect_call_walk, collect_hover_text,
+    collect_implementations_for_site, collect_references_for_site, collect_source_lines,
+    extract_hover_documentation, hover_signature_lines, is_type_like_kind, resolve_checked,
+    BackendState, Ctx, ToolOutcome,
 };
 use crate::core::{NResult, NavError};
 use serde_json::Value;
@@ -78,6 +79,7 @@ impl ContextCall {
 #[derive(Debug, Clone, Default)]
 pub struct ContextData {
     pub header: String,
+    pub type_like: bool,
     pub signature: Vec<String>,
     pub documentation: Vec<String>,
     pub source_lines: Vec<String>,
@@ -200,7 +202,11 @@ fn callers_block(data: &ContextData) -> ContextBlock {
         unique_files(&data.production_callers)
     )];
     if available == 0 {
-        summary.push("(none)".to_string());
+        summary.push(
+            call_hierarchy_type_note(data.type_like)
+                .map(|n| format!("({n})"))
+                .unwrap_or_else(|| "(none)".to_string()),
+        );
     }
     ContextBlock {
         kind: ContextSection::Callers,
@@ -232,7 +238,11 @@ fn tests_block(data: &ContextData) -> ContextBlock {
         files.len()
     )];
     if data.test_callers.is_empty() {
-        summary.push("(none)".to_string());
+        summary.push(
+            call_hierarchy_type_note(data.type_like)
+                .map(|n| format!("({n})"))
+                .unwrap_or_else(|| "(none)".to_string()),
+        );
     }
     ContextBlock {
         kind: ContextSection::Tests,
@@ -257,7 +267,11 @@ fn callees_block(data: &ContextData) -> ContextBlock {
         format!("external: {}", data.external_callee_count),
     ];
     if available == 0 {
-        summary.push("(none)".to_string());
+        summary.push(
+            call_hierarchy_type_note(data.type_like)
+                .map(|n| format!("({n})"))
+                .unwrap_or_else(|| "(none)".to_string()),
+        );
     }
     ContextBlock {
         kind: ContextSection::Callees,
@@ -350,23 +364,16 @@ fn push_continuation(data: &ContextData, b: &ContextBlock, out: &mut Vec<String>
             "callees detail clipped: {} of {} shown via callees (external: {})",
             b.shown, b.available, data.external_callee_count
         )),
-        ContextSection::References => out.push(format!(
-            "references: {} ({}) via references",
-            data.reference_total,
-            groups_text(&data.reference_groups)
-        )),
-        ContextSection::Implementations => {
+        ContextSection::Implementations if b.shown < b.available => {
             out.push(format!(
                 "implementations: {} ({}) via implementations",
                 data.implementation_total,
                 groups_text(&data.implementation_groups)
             ));
-            if b.shown < b.available {
-                out.push(format!(
-                    "implementations detail clipped: {} of {} shown via implementations",
-                    b.shown, b.available
-                ));
-            }
+            out.push(format!(
+                "implementations detail clipped: {} of {} shown via implementations",
+                b.shown, b.available
+            ));
         }
         _ => {}
     }
@@ -431,11 +438,8 @@ fn context_raw_chars(data: &ContextData, blocks: &[ContextBlock]) -> usize {
     build_context_text(data, &full_blocks, true).chars().count()
 }
 
-fn context_is_truncated(data: &ContextData, blocks: &[ContextBlock]) -> bool {
+fn context_is_truncated(blocks: &[ContextBlock]) -> bool {
     blocks.iter().any(|b| b.shown < b.available)
-        || blocks
-            .iter()
-            .any(|b| b.kind == ContextSection::References && data.reference_total > 0)
 }
 
 fn pick_context_victim(blocks: &[ContextBlock]) -> Option<usize> {
@@ -474,19 +478,19 @@ pub fn render_context(
     let sections = normalized_sections(include);
     let mut blocks = context_blocks(data, &sections);
     let raw_chars = context_raw_chars(data, &blocks);
-    let mut text = build_context_text(data, &blocks, context_is_truncated(data, &blocks));
+    let mut text = build_context_text(data, &blocks, context_is_truncated(&blocks));
     while text.chars().count() > max_chars {
         if let Some(i) = pick_context_victim(&blocks) {
             if blocks[i].shown == 0 {
                 break;
             }
             blocks[i].shown -= 1;
-            text = build_context_text(data, &blocks, context_is_truncated(data, &blocks));
+            text = build_context_text(data, &blocks, context_is_truncated(&blocks));
         } else {
             break;
         }
     }
-    let truncated = context_is_truncated(data, &blocks);
+    let truncated = context_is_truncated(&blocks);
     if text.chars().count() > max_chars {
         text = text.chars().take(max_chars).collect();
     }
@@ -684,6 +688,7 @@ pub(crate) async fn tool_context(
         collect_implementation_sections(state, ctx, &site, &include).await?;
     let data = ContextData {
         header: site.header_line(),
+        type_like: is_type_like_kind(&site.kind()),
         signature,
         documentation,
         source_lines,

@@ -442,3 +442,53 @@ fn detached_daemon_log_timestamps_events_and_cleans_racli_stderr() {
         "serving line must start with UTC microsecond timestamp: {serving}"
     );
 }
+
+#[test]
+fn mcp_unknown_argument_returns_structured_invalid_args() {
+    let s = Scratch::new();
+    let _guard = KillGuard(s.pid_path.clone());
+    let mut child = s
+        .mcp(None)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    writeln!(
+        stdin,
+        "{}",
+        tool_call(
+            1,
+            "text_search",
+            json!({"query": "needle", "path": "src/lib.rs"})
+        )
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    assert!(reader.read_line(&mut line).unwrap() > 0);
+    let resp: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    let err: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(err["error"]["code"], "INVALID_ARGS", "{err}");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown argument 'path' for text_search"),
+        "{err}"
+    );
+    assert!(
+        err["error"]["hint"].as_str().unwrap().contains("use glob"),
+        "{err}"
+    );
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    let stop = s.run(&["daemon", "stop"]);
+    assert_eq!(stop.status.code(), Some(0));
+}

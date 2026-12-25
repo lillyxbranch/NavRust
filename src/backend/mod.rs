@@ -16,13 +16,16 @@ mod context;
 mod dependencies;
 mod diff;
 mod impact;
+mod impl_filter;
 mod module_tree;
 mod navigation;
 mod outline;
 mod resolve;
 mod semantic;
+mod source_scan;
 mod state;
 mod supervisor;
+mod tool_args;
 
 pub use changes_since::render_changes_since_base;
 pub(crate) use changes_since::tool_changes_since;
@@ -41,11 +44,15 @@ pub use diff::{
     ChangedHunk, DiffCallerInfo, DiffEntry, OutlineSymbolSpan,
 };
 pub(crate) use impact::tool_impact;
-pub use impact::{is_type_like_kind, render_impact_plan, ImpactData, ImpactPlan};
+pub use impact::{
+    call_hierarchy_type_note, is_type_like_kind, render_impact_plan, ImpactData, ImpactPlan,
+    CALL_HIERARCHY_TYPE_NOTE,
+};
+pub(crate) use impl_filter::{filter_implementation_rows, filter_type_alias_self_rows};
 pub(crate) use module_tree::tool_module_tree;
 pub use module_tree::{
-    render_module_tree_at, render_module_tree_at_with_globs, summarize_rust_source_with_globs,
-    ModuleFileSummary,
+    render_module_tree_at, render_module_tree_at_parts_with_globs,
+    render_module_tree_at_with_globs, summarize_rust_source_with_globs, ModuleFileSummary,
 };
 pub(crate) use navigation::{
     call_item_key, call_item_pos, classify_call_path, collect_source_lines, declaration_of_target,
@@ -54,10 +61,11 @@ pub(crate) use navigation::{
 };
 pub use navigation::{extract_hover_signature, lsp_symbol_kind_str};
 pub use outline::{
-    canonical_outline_kind, render_outline_at, render_outline_at_with_globs,
-    render_outline_from_source, render_outline_from_source_with_globs, render_outline_views,
-    render_outline_views_with_globs, source_line_items, symbol_type_kind, OutlineOptions,
-    VisibilityFilter, OUTLINE_KIND_NAMES,
+    canonical_outline_kind, render_outline_at, render_outline_at_parts_with_globs,
+    render_outline_at_with_globs, render_outline_from_source,
+    render_outline_from_source_parts_with_globs, render_outline_from_source_with_globs,
+    render_outline_views, render_outline_views_with_globs, source_line_items, symbol_type_kind,
+    OutlineOptions, VisibilityFilter, OUTLINE_KIND_NAMES,
 };
 pub use outline::{cfg_test_decl_lines, collect_test_ranges, test_ranges_from_source};
 pub use outline::{inclusive_end_line_0, line_range_text};
@@ -68,7 +76,8 @@ pub use resolve::{
     LocationRow, ReferenceAssembly,
 };
 pub(crate) use resolve::{
-    check_resolved, display_name_of, loc_range, loc_start, resolve_targets, row_from_location,
+    check_resolved, container_last_segment, display_name_of, loc_range, loc_start, resolve_targets,
+    row_from_location,
 };
 pub(crate) use semantic::{
     collect_call_walk, collect_hover_text, collect_implementations_for_site,
@@ -77,6 +86,10 @@ pub(crate) use semantic::{
 pub use semantic::{
     extract_hover_documentation, hover_signature_lines, CallNodeInfo, CallWalk, TargetSite,
 };
+pub(crate) use source_scan::{
+    is_use_declaration_at_path, is_use_declaration_at_uri, is_use_declaration_in_lines,
+    source_line_at_path, source_lines_at_uri, target_source_line, uri_to_path,
+};
 pub use state::{resolve_racli_bin, BackendPhase, BackendState, StatusLog, BACKEND_CACHE_CAP};
 pub(crate) use state::{timeout_error, Ctx};
 
@@ -84,6 +97,7 @@ use crate::config::disabled_tool_error;
 use crate::core::{NResult, NavError, CODE_INVALID_ARGS};
 use serde_json::Value;
 use std::time::Duration;
+use tool_args::validate_tool_args;
 
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -130,6 +144,7 @@ async fn execute_tool_inner(
     tool: &str,
     args: &Value,
 ) -> NResult<ToolOutcome> {
+    validate_tool_args(tool, args)?;
     match tool {
         "outline" => tool_outline(state, ctx, args).await,
         "symbol_search" => tool_search(state, ctx, args).await,

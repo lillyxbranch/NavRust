@@ -5,6 +5,7 @@ mod args;
 mod classify;
 mod cursor;
 mod error;
+mod kind;
 mod page;
 mod path;
 mod process;
@@ -27,6 +28,11 @@ pub use error::{
     CODE_INVALID_TARGET, CODE_NOT_FOUND, CODE_PROTOCOL_ERROR, CODE_ROOT_MISMATCH,
     CODE_STALE_CURSOR, CODE_TOOL_DISABLED,
 };
+pub use kind::{
+    accepted_kinds_hint, canonical_kind_token, effective_symbol_kind, looks_like_macro_rules_line,
+    looks_like_type_alias_line, normalize_symbol_kind, parse_kind_filter, KindFilter,
+    ACCEPTED_KIND_TOKENS,
+};
 pub(crate) use page::page_header_lines;
 pub use page::{shape_page, OversizePolicy, ShapeRequest, ShapedPage};
 pub use path::{
@@ -35,4 +41,4 @@ pub use path::{
     socket_path_with_env, state_dir_for,
 };
 pub use process::send_sigterm;
-pub use target::{normalize_symbol_kind, parse_target, target_summary, Target};
+pub use target::{parse_target, target_summary, Target};

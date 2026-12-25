@@ -10,6 +10,10 @@ use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command as TCommand};
 
+pub(crate) const RACLI_SYMBOL_SEARCH_LIMIT: &str = "10000";
+pub(crate) const RACLI_SERVER_ARGS: [&str; 3] =
+    ["server", "--symbol-search-limit", RACLI_SYMBOL_SEARCH_LIMIT];
+
 enum ReadyState {
     Ready,
     Retry,
@@ -18,7 +22,7 @@ enum ReadyState {
 impl BackendState {
     async fn spawn_child(&self) -> Option<Child> {
         let mut cmd = TCommand::new(&self.racli_bin);
-        cmd.arg("server")
+        cmd.args(RACLI_SERVER_ARGS)
             .current_dir(&self.root)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -260,7 +264,15 @@ fn snippet(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_racli_stderr_line, map_rpc_error};
+    use super::{format_racli_stderr_line, map_rpc_error, RACLI_SERVER_ARGS};
+
+    #[test]
+    fn racli_server_spawn_args_raise_symbol_search_limit() {
+        assert_eq!(RACLI_SERVER_ARGS[0], "server");
+        assert_eq!(RACLI_SERVER_ARGS[1], "--symbol-search-limit");
+        assert_eq!(RACLI_SERVER_ARGS[2], "10000");
+        assert_ne!(RACLI_SERVER_ARGS[2], "1000");
+    }
     use crate::core::{CODE_BACKEND_FAILED, CODE_INVALID_TARGET};
     use racli::client::ClientError;
 

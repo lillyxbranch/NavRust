@@ -6,8 +6,8 @@ use crate::backend::{
     BackendState, Ctx, DeclarationLocation, LocationRow, ReferenceAssembly,
 };
 use crate::core::{
-    classify_group_at_with_globs, is_bench_path, normalize_symbol_kind, parse_target,
-    path_to_file_uri, NResult, Target, TestGlobs, TestRange, GROUP_ORDER,
+    classify_group_at_with_globs, is_bench_path, parse_target, path_to_file_uri, NResult, Target,
+    TestGlobs, TestRange, GROUP_ORDER,
 };
 use crate::event_log;
 use racli::client::Client;
@@ -113,8 +113,7 @@ pub(crate) async fn resolve_checked(
     ctx: &mut Ctx,
     args: &Value,
 ) -> NResult<(Target, Option<String>, Option<String>, TargetSite)> {
-    let (target, kind_raw, glob) = parse_target(args)?;
-    let kind = kind_raw.as_ref().map(|k| normalize_symbol_kind(k));
+    let (target, kind, glob) = parse_target(args)?;
     let (resolved, errors) = resolve_targets(state, ctx, &target, &kind, &glob).await?;
     if let Target::Symbol(sym) = &target {
         check_resolved(Some(sym), &resolved, &errors)?;
@@ -449,6 +448,7 @@ pub(crate) async fn collect_implementations_for_site(
         rows.push(row_from_location(loc, rendered));
     }
     let (deduped, _dups) = dedup_rows(rows);
+    let deduped = crate::backend::filter_implementation_rows(deduped);
     let mut groups_by_row: Vec<&'static str> = Vec::new();
     for r in &deduped {
         groups_by_row.push(classify_location(state, &r.path, r.start_line as u64 + 1).await);
@@ -532,6 +532,11 @@ pub(crate) async fn collect_references_for_site(
     }
     let (decl, definition_header) = declaration_for_site(site);
     let rows = collect_reference_rows(&reply.value.locations).await;
+    let rows = if site.kind() == "TYPE_ALIAS" {
+        crate::backend::filter_type_alias_self_rows(rows)
+    } else {
+        rows
+    };
     let ranges_by_path = collect_reference_ranges_by_path(state, &rows).await;
     let root = state.root.clone();
     let test_globs = &state.test_globs;

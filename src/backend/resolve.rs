@@ -1,15 +1,20 @@
-use crate::backend::{snippet, timeout_error, BackendState, Ctx};
+use crate::backend::{snippet, timeout_error, BackendState};
 use crate::core::{
-    canonical, classify_group_at_with_globs, classify_group_with_globs, compile_glob,
-    fingerprint_locations, format_ambiguous, is_bench_path, normalize_symbol_kind, Candidate,
-    NResult, NavError, Target, CODE_INVALID_TARGET, CODE_NOT_FOUND, GROUP_ORDER,
+    canonical, classify_group_at_with_globs, classify_group_with_globs, fingerprint_locations,
+    format_ambiguous, is_bench_path, Candidate, NResult, NavError, CODE_INVALID_TARGET,
+    CODE_NOT_FOUND, GROUP_ORDER,
 };
 use racli::proto::racli::LspLocation;
-use racli::racli_backend::RacliBackend;
-use racli::symbol::{targets, SymbolArgs, Target as RacliTarget, TargetSpec};
+use racli::symbol::Target as RacliTarget;
 use racli::text_position::display_path;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+mod position;
+mod targets;
+
+pub(crate) use position::INVALID_POSITION_HINT;
+pub(crate) use targets::{container_last_segment, resolve_targets};
 
 // ---------- symbol resolution via racli::symbol::targets ----------
 pub(crate) fn display_name_of(m: &racli::symbol::SymbolMatch) -> String {
@@ -37,163 +42,6 @@ pub(crate) fn candidates_of(targets: &[RacliTarget], symbol: &str) -> Vec<Candid
         })
         .collect()
 }
-
-fn build_symbol_args(kind: &Option<String>, glob: &Option<String>) -> NResult<SymbolArgs> {
-    let normalized_kind = kind.as_ref().map(|k| normalize_symbol_kind(k));
-    let glob = match glob {
-        Some(g) => {
-            let _ = compile_glob(g, true)
-                .map_err(|e| NavError::invalid_args(format!("invalid glob '{g}': {e}")))?;
-            Some(
-                g.as_str()
-                    .parse()
-                    .map_err(|e| NavError::invalid_args(format!("invalid glob '{g}': {e}")))?,
-            )
-        }
-        None => None,
-    };
-    Ok(SymbolArgs {
-        kind: normalized_kind,
-        glob,
-    })
-}
-
-fn target_specs(target: &Target) -> Vec<TargetSpec> {
-    match target {
-        Target::Symbol(sym) => vec![TargetSpec::Name(sym.clone())],
-        // API is 1-based; the library's TargetSpec::Position is LSP 0-based
-        Target::Position {
-            path,
-            line,
-            character,
-        } => vec![TargetSpec::Position {
-            path: PathBuf::from(path),
-            line: (line - 1) as u32,
-            character: (character - 1) as u32,
-        }],
-    }
-}
-
-pub(crate) const QUALIFIED_NOT_FOUND_HINT: &str = "qualified names must match the definition's container (e.g. Type::member); check the qualifier or use symbol_search/a position target";
-
-/// Last segment of a `Type::member` / `a::b::Type::member` qualifier, or
-/// `None` for an unqualified symbol.
-pub(crate) fn qualifier_last_segment(symbol: &str) -> Option<&str> {
-    let (qualifier, _leaf) = symbol.rsplit_once("::")?;
-    qualifier.rsplit("::").next()
-}
-
-fn container_last_segment(container: Option<&str>) -> Option<&str> {
-    container.and_then(|c| c.rsplit("::").next())
-}
-
-fn qualified_not_found_error(symbol: &str, expected: &str, rejected: &[RacliTarget]) -> NavError {
-    let candidates = candidates_of(rejected, symbol);
-    let mut message = format!(
-        "no definition for '{}' matches container '{}': {} candidate(s) rejected",
-        symbol,
-        expected,
-        candidates.len()
-    );
-    for c in candidates.iter().take(10) {
-        message.push_str(&format!(
-            "\n- {} [{}] {}:{}",
-            c.name, c.kind, c.path, c.line
-        ));
-    }
-    if candidates.len() > 10 {
-        message.push_str(&format!("\n- ... and {} more", candidates.len() - 10));
-    }
-    NavError::new(CODE_NOT_FOUND, message, QUALIFIED_NOT_FOUND_HINT)
-}
-
-/// Keep only targets whose `container_name` last segment matches the
-/// qualifier's last segment. Only applies to qualified `Target::Symbol`s.
-pub(crate) fn filter_qualified_targets(
-    targets: Vec<RacliTarget>,
-    symbol: &str,
-) -> NResult<Vec<RacliTarget>> {
-    let Some(expected) = qualifier_last_segment(symbol) else {
-        return Ok(targets);
-    };
-    let before = targets.len();
-    let mut kept = Vec::new();
-    let mut rejected = Vec::new();
-    for target in targets {
-        let matches = target
-            .symbol
-            .as_ref()
-            .and_then(|m| container_last_segment(m.container_name.as_deref()))
-            == Some(expected);
-        if matches {
-            kept.push(target);
-        } else {
-            rejected.push(target);
-        }
-    }
-    if kept.is_empty() && before > 0 {
-        return Err(qualified_not_found_error(symbol, expected, &rejected));
-    }
-    Ok(kept)
-}
-
-fn resolve_position_path(root: &Path, path: &str) -> PathBuf {
-    let p = Path::new(path);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
-    }
-}
-
-/// Validate a 1-based line/character against source text using UTF-16 code
-/// units for the character column. The end of a line (length + 1) is allowed.
-pub(crate) fn validate_position_in_source(source: &str, line: u64, character: u64) -> NResult<()> {
-    let lines: Vec<&str> = source
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
-    let Some(text) = (line >= 1)
-        .then(|| lines.get((line - 1) as usize))
-        .flatten()
-    else {
-        return Err(position_range_error(format!(
-            "line {} is beyond the file's {} line(s)",
-            line,
-            lines.len()
-        )));
-    };
-    let line_len = text.encode_utf16().count();
-    if character > line_len as u64 + 1 {
-        return Err(position_range_error(format!(
-            "character {} is beyond line {}'s length of {} UTF-16 code units (max {})",
-            character,
-            line,
-            line_len,
-            line_len + 1
-        )));
-    }
-    Ok(())
-}
-
-fn position_range_error(detail: String) -> NavError {
-    NavError::new(
-        CODE_INVALID_TARGET,
-        format!("position is out of range: {}", detail),
-        INVALID_POSITION_HINT,
-    )
-}
-
-fn validate_position_file(root: &Path, path: &str, line: u64, character: u64) -> NResult<()> {
-    let resolved = resolve_position_path(root, path);
-    let Ok(source) = std::fs::read_to_string(&resolved) else {
-        return Ok(());
-    };
-    validate_position_in_source(&source, line, character)
-}
-
-pub(crate) const INVALID_POSITION_HINT: &str =
-    "provide a 1-based line/character inside the target file, or use a symbol target";
 
 pub(crate) fn is_invalid_position_error(msg: &str) -> bool {
     let lower = msg.to_lowercase();
@@ -269,41 +117,6 @@ pub(crate) fn map_symbol_resolution_error(e: String) -> NavError {
     }
 }
 
-pub(crate) async fn resolve_targets(
-    state: &BackendState,
-    ctx: &Ctx,
-    target: &Target,
-    kind: &Option<String>,
-    glob: &Option<String>,
-) -> NResult<(Vec<RacliTarget>, Vec<String>)> {
-    if let Target::Position {
-        path,
-        line,
-        character,
-    } = target
-    {
-        validate_position_file(&state.root, path, *line, *character)?;
-    }
-    state.wait_ready(ctx).await?;
-    let client = state.get_client().await?;
-    let symbol_args = build_symbol_args(kind, glob)?;
-    let specs = target_specs(target);
-    let remaining = ctx.remaining();
-    if remaining.is_zero() {
-        return Err(timeout_error());
-    }
-    let backend_dyn: &dyn RacliBackend = &client;
-    let resolved = tokio::time::timeout(remaining, targets(backend_dyn, &symbol_args, specs))
-        .await
-        .map_err(|_| timeout_error())?
-        .map_err(map_symbol_resolution_error)?;
-    let filtered = match target {
-        Target::Symbol(sym) => filter_qualified_targets(resolved.targets, sym)?,
-        Target::Position { .. } => resolved.targets,
-    };
-    Ok((filtered, resolved.errors))
-}
-
 fn empty_resolved_detail(symbol: Option<&str>, errors: &[String]) -> String {
     if symbol.is_some() {
         if errors.is_empty() {
@@ -321,7 +134,8 @@ fn empty_resolved_detail(symbol: Option<&str>, errors: &[String]) -> String {
     }
 }
 
-const KIND_GLOB_NOT_FOUND_HINT: &str = "kind/glob filter the resolved symbol definition, not the returned result sites; omit or adjust them (the symbol exists with a different kind/glob)";
+pub(crate) const KIND_GLOB_NOT_FOUND_HINT: &str = "kind/glob filter the resolved symbol definition, not the returned result sites; omit or adjust them (the symbol exists with a different kind/glob)";
+pub(crate) const QUALIFIED_NOT_FOUND_HINT: &str = "qualified names must match the definition's container (e.g. Type::member); check the qualifier or use symbol_search/a position target";
 const POSITION_NOT_FOUND_HINT: &str =
     "place the position on a symbol identifier (1-based line/character), or use a symbol target";
 
@@ -619,10 +433,9 @@ pub async fn classify_location(state: &BackendState, path: &str, line: u64) -> &
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        check_resolved, display_name_of, filter_qualified_targets, map_symbol_resolution_error,
-        validate_position_in_source,
-    };
+    use super::position::validate_position_in_source;
+    use super::targets::filter_qualified_targets;
+    use super::{check_resolved, display_name_of, map_symbol_resolution_error};
     use crate::core::{CODE_AMBIGUOUS, CODE_BACKEND_FAILED, CODE_INVALID_TARGET, CODE_NOT_FOUND};
     use racli::symbol::Target as RacliTarget;
 
@@ -783,6 +596,17 @@ mod tests {
         ];
         let kept = filter_qualified_targets(targets, "new").unwrap();
         assert_eq!(kept.len(), 2);
+
+        // Generic container arguments are stripped before comparison.
+        let targets = vec![mk_container_target(
+            "new",
+            "CONSTRUCTOR",
+            Some("Widget<T>"),
+            "file:///x/g.rs",
+            3,
+        )];
+        let kept = filter_qualified_targets(targets, "Widget::new").unwrap();
+        assert_eq!(kept.len(), 1);
     }
 
     #[test]

@@ -138,34 +138,6 @@ pub fn parse_target(args: &Value) -> NResult<(Target, Option<String>, Option<Str
     ))
 }
 
-/// Normalize friendly symbol kind names to the strings racli's symbol filter
-/// compares against (`SymbolKind` display names, e.g. `trait` -> `INTERFACE`).
-pub fn normalize_symbol_kind(kind: &str) -> String {
-    let k = kind.trim().to_ascii_lowercase();
-    match k.as_str() {
-        "trait" | "interface" => "INTERFACE".to_string(),
-        "struct" => "STRUCT".to_string(),
-        "enum" => "ENUM".to_string(),
-        "enum_member" | "enummember" | "variant" => "ENUM_MEMBER".to_string(),
-        "function" | "fn" => "FUNCTION".to_string(),
-        "method" => "METHOD".to_string(),
-        "const" | "constant" => "CONSTANT".to_string(),
-        "static" | "variable" | "var" => "VARIABLE".to_string(),
-        "module" | "mod" => "MODULE".to_string(),
-        "type" | "typealias" | "type_alias" | "type_parameter" | "typeparameter" => {
-            "TYPE_ALIAS".to_string()
-        }
-        "field" => "FIELD".to_string(),
-        "class" => "CLASS".to_string(),
-        "namespace" => "NAMESPACE".to_string(),
-        "object" => "OBJECT".to_string(),
-        "constructor" => "CONSTRUCTOR".to_string(),
-        "property" => "PROPERTY".to_string(),
-        "macro" => "MACRO".to_string(),
-        other => other.to_ascii_uppercase(),
-    }
-}
-
 /// Best-effort summary for logging (never includes code bodies).
 pub fn target_summary(tool: &str, args: &Value) -> String {
     if tool == "symbol_search" || tool == "text_search" {
@@ -286,6 +258,7 @@ mod tests {
 
     #[test]
     fn symbol_kind_normalization() {
+        use crate::core::normalize_symbol_kind;
         assert_eq!(normalize_symbol_kind("trait"), "INTERFACE");
         assert_eq!(normalize_symbol_kind("trait"), "INTERFACE");
         assert_eq!(normalize_symbol_kind("struct"), "STRUCT");

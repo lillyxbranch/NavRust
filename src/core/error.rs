@@ -31,7 +31,7 @@ impl NavError {
         }
     }
     pub fn invalid_target(msg: impl Into<String>) -> Self {
-        Self::new(CODE_INVALID_TARGET, msg, "target must be {\"symbol\":\"...\"} xor {\"path\":\"...\",\"line\":3156,\"character\":12} (1-based line/character); kind/glob may accompany either form")
+        Self::new(CODE_INVALID_TARGET, msg, "target must be {\"symbol\":\"...\"} xor {\"path\":\"...\",\"line\":1,\"character\":1} (1-based line/character); kind/glob may accompany either form")
     }
     pub fn invalid_args(msg: impl Into<String>) -> Self {
         Self::new(
@@ -94,3 +94,15 @@ impl std::fmt::Display for NavError {
 }
 impl std::error::Error for NavError {}
 pub type NResult<T> = Result<T, NavError>;
+
+#[cfg(test)]
+mod tests {
+    use super::NavError;
+
+    #[test]
+    fn invalid_target_hint_uses_generic_example() {
+        let err = NavError::invalid_target("bad target");
+        assert!(err.hint.contains("\"line\":1,\"character\":1"));
+        assert!(!err.hint.contains("3156"));
+    }
+}

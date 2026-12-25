@@ -15,10 +15,11 @@ pub use extract::{
     test_ranges_from_source,
 };
 pub use render::{
-    canonical_outline_kind, render_outline_at, render_outline_at_with_globs,
-    render_outline_from_source, render_outline_from_source_with_globs, render_outline_views,
-    render_outline_views_with_globs, source_line_items, symbol_type_kind, OutlineOptions,
-    VisibilityFilter, OUTLINE_KIND_NAMES,
+    canonical_outline_kind, render_outline_at, render_outline_at_parts_with_globs,
+    render_outline_at_with_globs, render_outline_from_source,
+    render_outline_from_source_parts_with_globs, render_outline_from_source_with_globs,
+    render_outline_views, render_outline_views_with_globs, source_line_items, symbol_type_kind,
+    OutlineOptions, VisibilityFilter, OUTLINE_KIND_NAMES,
 };
 
 pub(crate) use render::member_count_text;
@@ -138,17 +139,38 @@ fn outline_options_from_args(
     ))
 }
 
-async fn render_items_for_query(
+async fn render_parts_for_query(
     root: std::path::PathBuf,
     path: String,
     opts: OutlineOptions,
     test_globs: crate::core::TestGlobs,
-) -> NResult<Vec<String>> {
+) -> NResult<(Vec<String>, Vec<String>)> {
     tokio::task::spawn_blocking(move || {
-        render_outline_at_with_globs(&root, &path, &opts, &test_globs)
+        render_outline_at_parts_with_globs(&root, &path, &opts, &test_globs)
     })
     .await
     .map_err(|e| NavError::backend_failed(format!("outline task failed: {e}")))?
+}
+
+async fn outline_empty_note(state: &BackendState, path: &str, opts: &OutlineOptions) -> String {
+    if !opts.tests {
+        let mut with_tests = opts.clone();
+        with_tests.tests = true;
+        if let Ok((items, _footers)) = render_parts_for_query(
+            state.root.clone(),
+            path.to_string(),
+            with_tests,
+            state.test_globs.clone(),
+        )
+        .await
+        {
+            if !items.is_empty() {
+                return "note: all outline items are in test code; pass tests:true to include them"
+                    .to_string();
+            }
+        }
+    }
+    "note: no outline items found (outline supports Rust source files)".to_string()
 }
 
 pub(crate) async fn tool_outline(
@@ -160,18 +182,18 @@ pub(crate) async fn tool_outline(
     let max = state.parse_max_chars(args)?;
     let cursor = get_cursor_arg(args)?;
     let (opts, kind_raw, pattern_raw) = outline_options_from_args(state, args)?;
-    let items = render_items_for_query(
+    let (items, footer_lines) = render_parts_for_query(
         state.root.clone(),
         path.clone(),
         opts.clone(),
         state.test_globs.clone(),
     )
     .await?;
-    if items.is_empty() {
-        return Err(NavError::not_found(format!(
-            "no outline items matched for path '{path}'"
-        )));
-    }
+    let header_lines = if items.is_empty() && footer_lines.is_empty() {
+        vec![outline_empty_note(state, &path, &opts).await]
+    } else {
+        Vec::new()
+    };
     let raw = raw_of_rendered(&items);
     let normalized = json!({
         "path": path,
@@ -188,7 +210,8 @@ pub(crate) async fn tool_outline(
         items: &items,
         item_groups: None,
         group_summary: None,
-        header_lines: &[],
+        header_lines: &header_lines,
+        footer_lines: &footer_lines,
         max_chars: max,
         cursor_raw: cursor.as_deref(),
         qhash: &qh,

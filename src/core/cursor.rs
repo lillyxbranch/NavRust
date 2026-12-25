@@ -114,21 +114,20 @@ pub fn validate_cursor_offset(
     };
     if cur.qhash != qhash {
         return Err(NavError::stale_cursor(format!(
-            "cursor was issued for a different query (expected qhash {}, cursor qhash {})",
+            "cursor was issued for a different query (expected qhash {}, cursor qhash {}); changing target form, kind, glob or other query arguments changes the query hash",
             qhash, cur.qhash
         )));
     }
     if cur.total != total {
         return Err(NavError::stale_cursor(format!(
             "stale cursor: expected total {}, actual total {} (expected fingerprint {}, actual fingerprint {})",
-            cur.total, total, short_fingerprint(&cur.fp), short_fingerprint(fingerprint)
+            cur.total, total, cur.fp, fingerprint
         )));
     }
     if cur.fp != fingerprint {
         return Err(NavError::stale_cursor(format!(
             "stale cursor: result fingerprint changed (expected {}, actual {})",
-            short_fingerprint(&cur.fp),
-            short_fingerprint(fingerprint)
+            cur.fp, fingerprint
         )));
     }
     let offset = cur.off;
@@ -211,6 +210,7 @@ mod tests {
             item_groups: None,
             group_summary: None,
             header_lines: &[],
+            footer_lines: &[],
             max_chars: 8000,
             cursor_raw: Some(&cur),
             qhash: &qh,
@@ -233,6 +233,7 @@ mod tests {
             item_groups: None,
             group_summary: None,
             header_lines: &[],
+            footer_lines: &[],
             max_chars: 8000,
             cursor_raw: Some(&cur2),
             qhash: &qh,
@@ -256,6 +257,7 @@ mod tests {
             item_groups: None,
             group_summary: None,
             header_lines: &[],
+            footer_lines: &[],
             max_chars: 8000,
             cursor_raw: Some(&cur3),
             qhash: &qh,
@@ -266,5 +268,99 @@ mod tests {
         assert_eq!(err3.code, CODE_STALE_CURSOR);
         assert!(err3.message.contains(short_fingerprint(&fp)));
         assert!(err3.message.contains(short_fingerprint(&fp2)));
+        // Full fingerprints are shown even when their 12-char prefixes match.
+        let shared_prefix = "a".repeat(64);
+        let other_full = format!("{}b", "a".repeat(63));
+        let cur4 = encode_cursor(&CursorData {
+            v: CURSOR_VERSION,
+            off: 0,
+            qhash: qh.clone(),
+            total: 10,
+            fp: shared_prefix.clone(),
+        });
+        let err4 = shape_page(ShapeRequest {
+            items: &items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &[],
+            footer_lines: &[],
+            max_chars: 8000,
+            cursor_raw: Some(&cur4),
+            qhash: &qh,
+            fingerprint: &other_full,
+            oversize: OversizePolicy::TruncateItem,
+        })
+        .unwrap_err();
+        assert!(err4.message.contains(&shared_prefix), "{}", err4.message);
+        assert!(err4.message.contains(&other_full), "{}", err4.message);
+        assert_eq!(
+            short_fingerprint(&shared_prefix),
+            short_fingerprint(&other_full)
+        );
+    }
+
+    #[test]
+    fn max_chars_changes_do_not_invalidate_cursor_and_query_change_is_explained() {
+        let items: Vec<String> = (0..80)
+            .map(|i| format!("item-{i} with enough text to paginate"))
+            .collect();
+        let qh = query_hash(
+            "symbol_search",
+            &json!({"query": "value", "kind": null, "glob": null}),
+        );
+        let fp = fingerprint_lines(&items);
+        let p1 = shape_page(ShapeRequest {
+            items: &items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &[],
+            footer_lines: &[],
+            max_chars: 1000,
+            cursor_raw: None,
+            qhash: &qh,
+            fingerprint: &fp,
+            oversize: OversizePolicy::TruncateItem,
+        })
+        .unwrap();
+        let cur = p1
+            .text
+            .lines()
+            .find_map(|l| l.strip_prefix("cursor: ").map(str::to_string))
+            .expect("first page should be truncated");
+        let p2 = shape_page(ShapeRequest {
+            items: &items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &[],
+            footer_lines: &[],
+            max_chars: 2000,
+            cursor_raw: Some(&cur),
+            qhash: &qh,
+            fingerprint: &fp,
+            oversize: OversizePolicy::TruncateItem,
+        })
+        .unwrap();
+        assert!(p2.text.contains("total: 80"), "{}", p2.text);
+        let other_qh = query_hash(
+            "symbol_search",
+            &json!({"query": "value", "kind": "method", "glob": null}),
+        );
+        let err = shape_page(ShapeRequest {
+            items: &items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &[],
+            footer_lines: &[],
+            max_chars: 1000,
+            cursor_raw: Some(&cur),
+            qhash: &other_qh,
+            fingerprint: &fp,
+            oversize: OversizePolicy::TruncateItem,
+        })
+        .unwrap_err();
+        assert_eq!(err.code, CODE_STALE_CURSOR);
+        assert!(err.message.contains("target form"), "{}", err.message);
+        assert!(err.message.contains("kind"), "{}", err.message);
+        assert!(err.message.contains("glob"), "{}", err.message);
     }
 }

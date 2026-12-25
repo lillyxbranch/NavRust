@@ -7,12 +7,14 @@ use crate::backend::{
     outline_symbol_spans_from_source, raw_of_rendered, BackendState, Ctx, ToolOutcome,
 };
 use crate::core::{
-    fingerprint_lines, get_cursor_arg, query_hash, shape_page, NResult, NavError, OversizePolicy,
-    ShapeRequest,
+    fingerprint_lines, get_cursor_arg, query_hash, sha256_hex, shape_page, NResult, NavError,
+    OversizePolicy, ShapeRequest,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 type DiffInputs = (
     HunksByPath,
@@ -60,9 +62,103 @@ pub fn collect_diff_entries_local(
     Ok(out)
 }
 
-/// Full async collector: git diff + content-keyed outline cache + caller
-/// resolution via racli.
-pub(crate) async fn collect_diff_entries(
+const DIFF_CACHE_CAP: usize = 8;
+const DIFF_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DiffCacheKey {
+    root: String,
+    base: String,
+    path_filters: Vec<String>,
+    git_signature: String,
+}
+
+struct DiffCacheEntry {
+    stored_at: Instant,
+    entries: Vec<DiffEntry>,
+}
+
+static DIFF_CACHE: OnceLock<Mutex<HashMap<DiffCacheKey, DiffCacheEntry>>> = OnceLock::new();
+
+fn diff_cache() -> &'static Mutex<HashMap<DiffCacheKey, DiffCacheEntry>> {
+    DIFF_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn git_state_signature(root: &Path, base: &str) -> Option<String> {
+    let run = |args: &[&str]| -> Option<Vec<u8>> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let head = run(&["rev-parse", "HEAD"])?;
+    let diff = run(&[
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        base,
+        "--",
+        "*.rs",
+    ])?;
+    let untracked = run(&["ls-files", "--others", "--exclude-standard", "--", "*.rs"])?;
+    let mut material = String::new();
+    material.push_str(&String::from_utf8_lossy(&head));
+    material.push_str(&String::from_utf8_lossy(&diff));
+    for raw in String::from_utf8_lossy(&untracked).lines() {
+        let path = root.join(raw.trim());
+        let body = std::fs::read_to_string(&path).unwrap_or_default();
+        material.push_str(raw);
+        material.push('\0');
+        material.push_str(&body);
+        material.push('\0');
+    }
+    Some(sha256_hex(&material))
+}
+
+fn make_diff_cache_key(root: &Path, base: &str, path_filters: &[String]) -> Option<DiffCacheKey> {
+    let signature = git_state_signature(root, base)?;
+    Some(DiffCacheKey {
+        root: crate::core::canonical(root).display().to_string(),
+        base: base.to_string(),
+        path_filters: path_filters.to_vec(),
+        git_signature: signature,
+    })
+}
+
+fn diff_cache_get(key: &DiffCacheKey) -> Option<Vec<DiffEntry>> {
+    let mut guard = diff_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    guard.retain(|_, entry| now.duration_since(entry.stored_at) < DIFF_CACHE_TTL);
+    guard.get(key).map(|entry| entry.entries.clone())
+}
+
+fn diff_cache_put(key: DiffCacheKey, entries: Vec<DiffEntry>) {
+    let mut guard = diff_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= DIFF_CACHE_CAP {
+        if let Some(oldest) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.stored_at)
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest);
+        }
+    }
+    guard.insert(
+        key,
+        DiffCacheEntry {
+            stored_at: Instant::now(),
+            entries,
+        },
+    );
+}
+
+async fn compute_diff_entries(
     state: &BackendState,
     ctx: &mut Ctx,
     base: &str,
@@ -96,6 +192,34 @@ pub(crate) async fn collect_diff_entries(
         ));
     }
     enrich_diff_callers(state, ctx, &mut out).await?;
+    Ok(out)
+}
+
+/// Full async collector: git diff + content-keyed outline cache + caller
+/// resolution via racli, with a bounded daemon-global cache for cursor pages.
+pub(crate) async fn collect_diff_entries(
+    state: &BackendState,
+    ctx: &mut Ctx,
+    base: &str,
+    path_filters: &[String],
+) -> NResult<Vec<DiffEntry>> {
+    let key = {
+        let root = state.root.clone();
+        let base_owned = base.to_string();
+        let filters_owned = path_filters.to_vec();
+        tokio::task::spawn_blocking(move || make_diff_cache_key(&root, &base_owned, &filters_owned))
+            .await
+            .map_err(|e| NavError::backend_failed(format!("diff cache task failed: {e}")))?
+    };
+    if let Some(key) = &key {
+        if let Some(hit) = diff_cache_get(key) {
+            return Ok(hit);
+        }
+    }
+    let out = compute_diff_entries(state, ctx, base, path_filters).await?;
+    if let Some(key) = key {
+        diff_cache_put(key, out.clone());
+    }
     Ok(out)
 }
 
@@ -269,6 +393,7 @@ pub(crate) async fn tool_diff_context(
         item_groups: None,
         group_summary: None,
         header_lines: &headers,
+        footer_lines: &[],
         max_chars: q.max,
         cursor_raw: q.cursor.as_deref(),
         qhash: &qh,
@@ -313,5 +438,65 @@ mod tests {
             ]
         );
         assert!(!clean.iter().any(|h| h == UNMAPPED_NOTE));
+    }
+
+    #[test]
+    fn diff_cache_key_changes_when_repo_state_or_query_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let file = repo.join("src/lib.rs");
+        std::fs::write(&file, "pub fn a() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        git(&["add", "src/lib.rs"]);
+        git(&["commit", "-q", "-m", "initial"]);
+
+        let key1 = super::make_diff_cache_key(repo, "HEAD", &[]).unwrap();
+        let key1_again = super::make_diff_cache_key(repo, "HEAD", &[]).unwrap();
+        assert_eq!(key1, key1_again);
+        let key_filtered = super::make_diff_cache_key(repo, "HEAD", &["src".into()]).unwrap();
+        assert_ne!(key1, key_filtered);
+
+        std::fs::write(&file, "pub fn a() { let x = 1; }\n").unwrap();
+        let key_changed = super::make_diff_cache_key(repo, "HEAD", &[]).unwrap();
+        assert_ne!(key1, key_changed);
+
+        let non_git = tempfile::tempdir().unwrap();
+        assert!(super::make_diff_cache_key(non_git.path(), "HEAD", &[]).is_none());
+    }
+
+    #[test]
+    fn diff_cache_hits_and_evicts_bounded_entries() {
+        let mk = |i: usize| super::DiffCacheKey {
+            root: "/tmp/root".into(),
+            base: "HEAD".into(),
+            path_filters: vec![],
+            git_signature: format!("sig-{i}"),
+        };
+        for i in 0..super::DIFF_CACHE_CAP + 2 {
+            super::diff_cache_put(
+                mk(i),
+                vec![crate::backend::DiffEntry::Special {
+                    path: "src/lib.rs".into(),
+                    line_text: format!("line-{i}"),
+                }],
+            );
+        }
+        let guard = super::diff_cache().lock().unwrap();
+        assert!(guard.len() <= super::DIFF_CACHE_CAP);
+        assert!(guard.contains_key(&mk(super::DIFF_CACHE_CAP + 1)));
+        drop(guard);
+        assert!(super::diff_cache_get(&mk(super::DIFF_CACHE_CAP + 1)).is_some());
     }
 }

@@ -10,6 +10,13 @@ use crate::core::{
 use serde_json::{json, Value};
 
 // ---------- impact tool ----------
+pub const CALL_HIERARCHY_TYPE_NOTE: &str =
+    "call hierarchy tracks function calls only; use references/implementations for types";
+
+pub fn call_hierarchy_type_note(type_like: bool) -> Option<&'static str> {
+    type_like.then_some(CALL_HIERARCHY_TYPE_NOTE)
+}
+
 pub fn is_type_like_kind(kind: &str) -> bool {
     matches!(
         kind.to_ascii_uppercase().as_str(),
@@ -315,6 +322,7 @@ fn shape_impact_outcome(
         item_groups: Some(&plan.groups),
         group_summary: None,
         header_lines: &plan.header_lines,
+        footer_lines: &[],
         max_chars: max,
         cursor_raw: cursor,
         qhash: &qh,

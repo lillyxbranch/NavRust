@@ -1,10 +1,10 @@
 use crate::backend::{
-    check_resolved, classify_location, is_workspace_path, raw_of_rendered, resolve_targets,
-    BackendState, Ctx, ToolOutcome,
+    call_hierarchy_type_note, check_resolved, classify_location, is_type_like_kind,
+    is_workspace_path, raw_of_rendered, resolve_targets, BackendState, Ctx, ToolOutcome,
 };
 use crate::core::{
-    fingerprint_locations, get_cursor_arg, normalize_symbol_kind, parse_target, query_hash,
-    shape_page, NResult, NavError, OversizePolicy, ShapeRequest, Target,
+    fingerprint_locations, get_cursor_arg, parse_target, query_hash, shape_page, NResult, NavError,
+    OversizePolicy, ShapeRequest, Target,
 };
 use racli::client::Client;
 use racli::proto::racli::LspCallHierarchyItem;
@@ -153,6 +153,23 @@ fn parse_call_depth(args: &Value) -> NResult<u32> {
     }
 }
 
+pub(crate) fn no_call_hierarchy_error(t: &racli::symbol::Target) -> NavError {
+    let mut err = NavError::not_found(format!(
+        "no call hierarchy item at {}:{}:{}",
+        t.file_path,
+        t.line + 1,
+        t.character + 1
+    ));
+    let type_like = t
+        .symbol
+        .as_ref()
+        .is_some_and(|m| is_type_like_kind(&m.kind));
+    if let Some(note) = call_hierarchy_type_note(type_like) {
+        err.hint = note.to_string();
+    }
+    err
+}
+
 async fn prepare_call_root(
     state: &BackendState,
     ctx: &mut Ctx,
@@ -166,14 +183,12 @@ async fn prepare_call_root(
             async move { c.prepare_call_hierarchy(f, line, ch).await }
         })
         .await?;
-    reply.value.items.into_iter().next().ok_or_else(|| {
-        NavError::not_found(format!(
-            "no call hierarchy item at {}:{}:{}",
-            t.file_path,
-            t.line + 1,
-            t.character + 1
-        ))
-    })
+    reply
+        .value
+        .items
+        .into_iter()
+        .next()
+        .ok_or_else(|| no_call_hierarchy_error(t))
 }
 
 struct CallLevelState<'a> {
@@ -300,14 +315,12 @@ fn call_header_lines(
     root_line: u64,
     root_col: u64,
     recursive_sites: usize,
+    symbol_kind: Option<&str>,
 ) -> Vec<String> {
+    let kind = symbol_kind.unwrap_or_else(|| lsp_symbol_kind_str(root.kind));
     let mut header_lines = vec![format!(
         "center: {} {}:{}:{} [{}]",
-        root.name,
-        root_path,
-        root_line,
-        root_col,
-        lsp_symbol_kind_str(root.kind)
+        root.name, root_path, root_line, root_col, kind
     )];
     if recursive_sites > 0 {
         header_lines.push(format!(
@@ -318,6 +331,22 @@ fn call_header_lines(
     header_lines
 }
 
+fn call_query_hash(
+    tool_name: &str,
+    target: &Target,
+    kind: &Option<String>,
+    glob: &Option<String>,
+    depth: u32,
+) -> String {
+    let normalized = json!({
+        "target": target.normalized_value(),
+        "kind": kind,
+        "glob": glob,
+        "depth": depth,
+    });
+    query_hash(tool_name, &normalized)
+}
+
 pub(crate) async fn tool_call_hierarchy(
     state: &BackendState,
     ctx: &mut Ctx,
@@ -325,8 +354,7 @@ pub(crate) async fn tool_call_hierarchy(
     incoming: bool,
 ) -> NResult<ToolOutcome> {
     let tool_name = if incoming { "callers" } else { "callees" };
-    let (target, kind_raw, glob) = parse_target(args)?;
-    let kind = kind_raw.as_ref().map(|k| normalize_symbol_kind(k));
+    let (target, kind, glob) = parse_target(args)?;
     let max = state.parse_max_chars(args)?;
     let cursor = get_cursor_arg(args)?;
     let depth = parse_call_depth(args)?;
@@ -344,20 +372,23 @@ pub(crate) async fn tool_call_hierarchy(
     let entries = classify_call_symbols(state, collected).await;
     let (items, groups, group_summary, tuples) = group_call_entries(&entries);
     let fingerprint = fingerprint_locations(&tuples);
-    let header_lines = call_header_lines(&root, &root_path, root_line, root_col, recursive_sites);
+    let symbol_kind = resolved[0].symbol.as_ref().map(|m| m.kind.as_str());
+    let header_lines = call_header_lines(
+        &root,
+        &root_path,
+        root_line,
+        root_col,
+        recursive_sites,
+        symbol_kind,
+    );
     let raw = raw_of_rendered(&items);
-    let normalized = json!({
-        "target": target.normalized_value(),
-        "kind": kind,
-        "glob": glob,
-        "depth": depth,
-    });
-    let qh = query_hash(tool_name, &normalized);
+    let qh = call_query_hash(tool_name, &target, &kind, &glob, depth);
     let page = shape_page(ShapeRequest {
         items: &items,
         item_groups: Some(&groups),
         group_summary: Some(&group_summary),
         header_lines: &header_lines,
+        footer_lines: &[],
         max_chars: max,
         cursor_raw: cursor.as_deref(),
         qhash: &qh,
@@ -365,4 +396,44 @@ pub(crate) async fn tool_call_hierarchy(
         oversize: OversizePolicy::TruncateItem,
     })?;
     Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::no_call_hierarchy_error;
+    use racli::symbol::Target as RacliTarget;
+
+    fn target(kind: &str) -> RacliTarget {
+        RacliTarget {
+            symbol: Some(racli::symbol::SymbolMatch {
+                name: "Widget".into(),
+                kind: kind.into(),
+                container_name: None,
+                uri: "file:///workspace/src/lib.rs".into(),
+                range: racli::symbol::RangeJson {
+                    start: racli::symbol::PositionJson {
+                        line: 4,
+                        character: 4,
+                    },
+                    end: racli::symbol::PositionJson {
+                        line: 4,
+                        character: 10,
+                    },
+                },
+            }),
+            file_path: "/workspace/src/lib.rs".to_string(),
+            line: 4,
+            character: 4,
+        }
+    }
+
+    #[test]
+    fn type_like_no_call_hierarchy_hint_names_references_and_implementations() {
+        let struct_err = no_call_hierarchy_error(&target("STRUCT"));
+        assert!(struct_err
+            .hint
+            .contains("references/implementations for types"));
+        let fn_err = no_call_hierarchy_error(&target("FUNCTION"));
+        assert!(!fn_err.hint.contains("references/implementations for types"));
+    }
 }

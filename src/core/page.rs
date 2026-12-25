@@ -22,6 +22,7 @@ pub struct ShapeRequest<'a> {
     pub item_groups: Option<&'a [String]>,
     pub group_summary: Option<&'a [(String, usize)]>,
     pub header_lines: &'a [String],
+    pub footer_lines: &'a [String],
     pub max_chars: usize,
     pub cursor_raw: Option<&'a str>,
     pub qhash: &'a str,
@@ -67,18 +68,23 @@ fn cursor_for_page(offset: usize, total: usize, qhash: &str, fingerprint: &str) 
     (offset < total).then(|| build_cursor(offset, qhash, total, fingerprint))
 }
 
+struct PageLines<'a> {
+    header: &'a [String],
+    footer: &'a [String],
+}
+
 fn render_page(
     total: usize,
     slice: &[String],
     slice_groups: Option<&[String]>,
     group_summary: Option<&[(String, usize)]>,
-    header_lines: &[String],
+    extra: PageLines<'_>,
     truncated: bool,
     cursor: Option<&str>,
 ) -> String {
     let total_line = format!("total: {}", total);
     let mut lines = page_header_lines(&total_line, slice.len(), total, truncated, cursor);
-    for h in header_lines {
+    for h in extra.header {
         lines.push(h.clone());
     }
     if let Some(gs) = group_summary {
@@ -100,6 +106,9 @@ fn render_page(
             lines.push(item.clone());
         }
     }
+    for f in extra.footer {
+        lines.push(f.clone());
+    }
     let mut s = lines.join("\n");
     s.push('\n');
     s
@@ -111,12 +120,16 @@ fn render_page_fixed_chars(
     has_more: bool,
     cursor: Option<&str>,
     header_lines: &[String],
+    footer_lines: &[String],
     group_summary: Option<&[(String, usize)]>,
 ) -> usize {
     let total_line = format!("total: {}", total);
     let mut chars = page_header_chars(&total_line, showing, total, has_more, cursor);
     for h in header_lines {
         chars += h.chars().count() + 1;
+    }
+    for f in footer_lines {
+        chars += f.chars().count() + 1;
     }
     if let Some(gs) = group_summary {
         for (g, n) in gs {
@@ -132,6 +145,7 @@ fn shape_oversized_page(req: &ShapeRequest<'_>, offset: usize) -> NResult<Option
         item_groups,
         group_summary,
         header_lines,
+        footer_lines,
         max_chars,
         qhash,
         fingerprint,
@@ -147,7 +161,10 @@ fn shape_oversized_page(req: &ShapeRequest<'_>, offset: usize) -> NResult<Option
                 &items[offset..offset + 1],
                 item_groups.map(|g| &g[offset..offset + 1]),
                 group_summary,
-                header_lines,
+                PageLines {
+                    header: header_lines,
+                    footer: footer_lines,
+                },
                 true,
                 cursor.as_deref(),
             );
@@ -169,6 +186,7 @@ fn shape_normal_page(req: &ShapeRequest<'_>, offset: usize, end: usize) -> Shape
         item_groups,
         group_summary,
         header_lines,
+        footer_lines,
         qhash,
         fingerprint,
         ..
@@ -181,7 +199,10 @@ fn shape_normal_page(req: &ShapeRequest<'_>, offset: usize, end: usize) -> Shape
         &items[offset..end],
         item_groups.map(|g| &g[offset..end]),
         group_summary,
-        header_lines,
+        PageLines {
+            header: header_lines,
+            footer: footer_lines,
+        },
         has_more,
         cursor.as_deref(),
     );
@@ -211,6 +232,7 @@ fn greedy_page_end(req: &ShapeRequest<'_>, offset: usize) -> usize {
         item_groups,
         group_summary,
         header_lines,
+        footer_lines,
         max_chars,
         qhash,
         fingerprint,
@@ -232,6 +254,7 @@ fn greedy_page_end(req: &ShapeRequest<'_>, offset: usize) -> usize {
             has_more,
             cursor.as_deref(),
             header_lines,
+            footer_lines,
             group_summary,
         );
         if fixed + body_chars > max_chars {
@@ -292,6 +315,7 @@ mod tests {
             item_groups: None,
             group_summary: None,
             header_lines: &[],
+            footer_lines: &[],
             max_chars: 1000,
             cursor_raw: None,
             qhash: &qh,
@@ -313,6 +337,7 @@ mod tests {
             item_groups: None,
             group_summary: None,
             header_lines: &[],
+            footer_lines: &[],
             max_chars: 1000,
             cursor_raw: Some(&cursor),
             qhash: &qh,
@@ -342,6 +367,7 @@ mod tests {
                 item_groups: None,
                 group_summary: None,
                 header_lines: &[],
+                footer_lines: &[],
                 max_chars: 1000,
                 cursor_raw: Some(&cur),
                 qhash: &qh,
@@ -379,6 +405,7 @@ mod tests {
             item_groups: Some(&groups),
             group_summary: Some(&summary),
             header_lines: &["definition: a.rs:1:1 X [STRUCT]".to_string()],
+            footer_lines: &[],
             max_chars: 8000,
             cursor_raw: None,
             qhash: &qh,
@@ -417,6 +444,7 @@ mod tests {
                 item_groups: Some(&groups),
                 group_summary: Some(&[("src".to_string(), 500usize)]),
                 header_lines: &["header line".to_string()],
+                footer_lines: &[],
                 max_chars: 1500,
                 cursor_raw: cursor.as_deref(),
                 qhash: &qh,
@@ -442,5 +470,36 @@ mod tests {
         }
         assert!(pages > 1);
         assert_eq!(collected, items);
+    }
+
+    #[test]
+    fn footer_lines_render_after_items_and_are_not_counted() {
+        use crate::core::{fingerprint_lines, query_hash};
+        let items = vec!["item-1".to_string(), "item-2".to_string()];
+        let headers = vec!["header".to_string()];
+        let footers = vec!["functions: 1 (L1-L1)".to_string()];
+        let qh = query_hash("outline", &json!({}));
+        let fp = fingerprint_lines(&items);
+        let page = shape_page(ShapeRequest {
+            items: &items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &headers,
+            footer_lines: &footers,
+            max_chars: 8000,
+            cursor_raw: None,
+            qhash: &qh,
+            fingerprint: &fp,
+            oversize: OversizePolicy::TruncateItem,
+        })
+        .unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.showing, 2);
+        assert!(page.text.starts_with("total: 2\nshowing: 2 of 2\n"));
+        let lines: Vec<&str> = page.text.lines().collect();
+        assert_eq!(lines[3], "header");
+        assert_eq!(lines[4], "item-1");
+        assert_eq!(lines[5], "item-2");
+        assert_eq!(lines[6], "functions: 1 (L1-L1)");
     }
 }

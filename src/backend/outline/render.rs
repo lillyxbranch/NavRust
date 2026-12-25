@@ -314,20 +314,20 @@ fn render_depth1_categories(remaining: &[&OutlineItemView]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn render_outline_depth1(views: &[OutlineItemView]) -> Vec<String> {
+fn render_outline_depth1_parts(views: &[OutlineItemView]) -> (Vec<String>, Vec<String>) {
     let parts = collect_depth1_parts(views);
     let mut attached: Vec<usize> = Vec::new();
-    let mut out = render_depth1_types(&parts.type_items, &parts.impl_groups, &mut attached);
-    out.extend(render_depth1_impls(&parts.impl_groups, &attached));
-    out.extend(render_depth1_categories(&parts.remaining));
+    let mut items = render_depth1_types(&parts.type_items, &parts.impl_groups, &mut attached);
+    items.extend(render_depth1_impls(&parts.impl_groups, &attached));
+    let mut footers = render_depth1_categories(&parts.remaining);
     if parts.import_count > 0 {
-        out.push(format!(
+        footers.push(format!(
             "imports: {} ({})",
             parts.import_count,
             line_range_text(parts.import_start, parts.import_end)
         ));
     }
-    out
+    (items, footers)
 }
 
 pub(crate) fn render_outline_flat(views: &[OutlineItemView], depth: u8) -> Vec<String> {
@@ -491,14 +491,14 @@ impl ViewFilter<'_> {
 }
 
 /// Pure outline rendering over already-extracted items with explicit test
-/// globs from `[grouping] test_globs`.
-pub fn render_outline_views_with_globs(
+/// globs, split into result items and non-counted footer summary lines.
+pub(crate) fn render_outline_views_parts_with_globs(
     source: &str,
     items: &[OutlineItem<'_>],
     path: &str,
     opts: &OutlineOptions,
     test_globs: &TestGlobs,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let test_ranges = collect_test_ranges(source, items);
     let filter = ViewFilter {
         opts,
@@ -508,9 +508,24 @@ pub fn render_outline_views_with_globs(
     };
     let views: Vec<OutlineItemView> = items.iter().filter_map(|i| filter.item_view(i)).collect();
     match opts.depth {
-        1 => render_outline_depth1(&views),
-        d => render_outline_flat(&views, d),
+        1 => render_outline_depth1_parts(&views),
+        d => (render_outline_flat(&views, d), Vec::new()),
     }
+}
+
+/// Pure outline rendering over already-extracted items with explicit test
+/// globs from `[grouping] test_globs`.
+pub fn render_outline_views_with_globs(
+    source: &str,
+    items: &[OutlineItem<'_>],
+    path: &str,
+    opts: &OutlineOptions,
+    test_globs: &TestGlobs,
+) -> Vec<String> {
+    let (mut items, footers) =
+        render_outline_views_parts_with_globs(source, items, path, opts, test_globs);
+    items.extend(footers);
+    items
 }
 
 /// Numbered source lines (one output line per source line), the pagination
@@ -529,6 +544,25 @@ pub fn render_outline_from_source(
     render_outline_from_source_with_globs(source, path, opts, default_test_globs())
 }
 
+/// Extract and render outline parts (items, footer summary lines) from source
+/// with explicit test globs.
+pub fn render_outline_from_source_parts_with_globs(
+    source: &str,
+    path: &str,
+    opts: &OutlineOptions,
+    test_globs: &TestGlobs,
+) -> NResult<(Vec<String>, Vec<String>)> {
+    let extractors = outline_extractors()?;
+    let grep = SupportLang::Rust.ast_grep(source);
+    let items: Vec<OutlineItem<'_>> = extractors.extract(grep.root()).collect();
+    let (items, mut footers) =
+        render_outline_views_parts_with_globs(source, &items, path, opts, test_globs);
+    if source.contains("macro_rules!") {
+        footers.push("note: macro_rules!-generated items may be omitted".to_string());
+    }
+    Ok((items, footers))
+}
+
 /// Extract and render outline from source text with explicit test globs.
 pub fn render_outline_from_source_with_globs(
     source: &str,
@@ -536,12 +570,10 @@ pub fn render_outline_from_source_with_globs(
     opts: &OutlineOptions,
     test_globs: &TestGlobs,
 ) -> NResult<Vec<String>> {
-    let extractors = outline_extractors()?;
-    let grep = SupportLang::Rust.ast_grep(source);
-    let items: Vec<OutlineItem<'_>> = extractors.extract(grep.root()).collect();
-    Ok(render_outline_views_with_globs(
-        source, &items, path, opts, test_globs,
-    ))
+    let (mut items, footers) =
+        render_outline_from_source_parts_with_globs(source, path, opts, test_globs)?;
+    items.extend(footers);
+    Ok(items)
 }
 
 /// Read a file (relative to `root`) and render outline with default globs.
@@ -549,14 +581,7 @@ pub fn render_outline_at(root: &Path, path: &str, opts: &OutlineOptions) -> NRes
     render_outline_at_with_globs(root, path, opts, default_test_globs())
 }
 
-/// Read a file (relative to `root`) and render outline with explicit test
-/// globs.
-pub fn render_outline_at_with_globs(
-    root: &Path,
-    path: &str,
-    opts: &OutlineOptions,
-    test_globs: &TestGlobs,
-) -> NResult<Vec<String>> {
+fn read_outline_source(root: &Path, path: &str) -> NResult<String> {
     let resolved = {
         let p = Path::new(path);
         if p.is_absolute() {
@@ -570,13 +595,35 @@ pub fn render_outline_at_with_globs(
         err.hint = "pass a Rust source file path (e.g. src/lib.rs)".to_string();
         return Err(err);
     }
-    let source = std::fs::read_to_string(&resolved).map_err(|e| {
+    std::fs::read_to_string(&resolved).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             NavError::not_found(format!("outline target file not found: {path}"))
         } else {
             NavError::backend_failed(format!("cannot read outline target {path}: {e}"))
         }
-    })?;
+    })
+}
+
+/// Read a file (relative to `root`) and render outline parts (items, footers).
+pub fn render_outline_at_parts_with_globs(
+    root: &Path,
+    path: &str,
+    opts: &OutlineOptions,
+    test_globs: &TestGlobs,
+) -> NResult<(Vec<String>, Vec<String>)> {
+    let source = read_outline_source(root, path)?;
+    render_outline_from_source_parts_with_globs(&source, path, opts, test_globs)
+}
+
+/// Read a file (relative to `root`) and render outline with explicit test
+/// globs.
+pub fn render_outline_at_with_globs(
+    root: &Path,
+    path: &str,
+    opts: &OutlineOptions,
+    test_globs: &TestGlobs,
+) -> NResult<Vec<String>> {
+    let source = read_outline_source(root, path)?;
     render_outline_from_source_with_globs(&source, path, opts, test_globs)
 }
 

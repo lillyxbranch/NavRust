@@ -236,3 +236,29 @@ pub fn caller() -> i64 {
         }]
     );
 }
+
+#[tokio::test]
+async fn module_tree_tool_total_excludes_root_header() {
+    use navrust::backend::{execute_tool, BackendState};
+    use navrust::core::canonical;
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+    std::fs::write(root.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+    let state = BackendState::new(canonical(&root)).unwrap();
+    let out = execute_tool(&state, "module_tree", &json!({"path": "src", "depth": 2}))
+        .await
+        .unwrap();
+    assert!(out.text.starts_with("total: 2\n"), "{}", out.text);
+    assert!(out.text.contains("showing: 2 of 2\n"), "{}", out.text);
+    assert!(
+        out.text.contains("path src (2 files, 2 lines)"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("a.rs lines=1"), "{}", out.text);
+    assert!(out.text.contains("b.rs lines=1"), "{}", out.text);
+}

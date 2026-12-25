@@ -1,12 +1,11 @@
 use crate::backend::{
-    assemble_references, check_resolved, declaration_of_target, is_workspace_path, loc_start,
-    raw_of_rendered, resolve_targets, row_from_location, BackendState, Ctx, LocationRow,
+    assemble_references, declaration_of_target, filter_type_alias_self_rows, is_workspace_path,
+    loc_start, raw_of_rendered, resolve_checked, row_from_location, BackendState, Ctx, LocationRow,
     ToolOutcome,
 };
 use crate::core::{
-    classify_group_at_with_globs, get_cursor_arg, is_bench_path, normalize_symbol_kind,
-    parse_target, query_hash, shape_page, NResult, NavError, OversizePolicy, ShapeRequest, Target,
-    TestGlobs, TestRange,
+    classify_group_at_with_globs, get_cursor_arg, is_bench_path, query_hash, shape_page, NResult,
+    NavError, OversizePolicy, ShapeRequest, Target, TestGlobs, TestRange,
 };
 use racli::client::Client;
 use racli::text_position::SourceLines;
@@ -81,17 +80,11 @@ pub(crate) async fn tool_references(
     ctx: &mut Ctx,
     args: &Value,
 ) -> NResult<ToolOutcome> {
-    let (target, kind_raw, glob) = parse_target(args)?;
-    let kind = kind_raw.as_ref().map(|k| normalize_symbol_kind(k));
     let max = state.parse_max_chars(args)?;
     let cursor = get_cursor_arg(args)?;
-    let (resolved, errors) = resolve_targets(state, ctx, &target, &kind, &glob).await?;
-    if let Target::Symbol(sym) = &target {
-        check_resolved(Some(sym), &resolved, &errors)?;
-    } else {
-        check_resolved(None, &resolved, &errors)?;
-    }
-    let t = &resolved[0];
+    let (target, kind, glob, site) = resolve_checked(state, ctx, args).await?;
+    let t = site.as_racli_target();
+    let t = &t;
     let locations = fetch_reference_locations(state, ctx, t, &target).await?;
     let (decl, definition_header) = declaration_of_target(t);
     let mut sources = SourceLines::default();
@@ -101,6 +94,11 @@ pub(crate) async fn tool_references(
         let rendered = sources.location(&loc.uri, l0, c0);
         rows.push(row_from_location(loc, rendered));
     }
+    let rows = if t.symbol.as_ref().is_some_and(|m| m.kind == "TYPE_ALIAS") {
+        filter_type_alias_self_rows(rows)
+    } else {
+        rows
+    };
     let ranges_by_path = collect_reference_ranges(state, &rows).await;
     let root = state.root.clone();
     let test_globs = &state.test_globs;
@@ -117,6 +115,7 @@ pub(crate) async fn tool_references(
         item_groups: Some(&assembly.groups),
         group_summary: Some(&assembly.group_summary),
         header_lines: &header_lines,
+        footer_lines: &[],
         max_chars: max,
         cursor_raw: cursor.as_deref(),
         qhash: &qh,

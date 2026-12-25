@@ -51,6 +51,7 @@ impl DepGraph {
 pub struct DepPath {
     pub edges: Vec<(String, String)>,
     pub external_count: usize,
+    pub external_names: Vec<String>,
 }
 
 /// Pure BFS over the dependency graph, clamped depth already applied by caller.
@@ -112,9 +113,12 @@ pub fn compute_dep_path(graph: &DepGraph, crate_name: &str, reverse: bool, depth
     }
     edges.sort();
     edges.dedup();
+    let mut external_names: Vec<String> = external.into_iter().collect();
+    external_names.sort();
     DepPath {
         edges,
-        external_count: external.len(),
+        external_count: external_names.len(),
+        external_names,
     }
 }
 
@@ -234,12 +238,30 @@ fn parse_dependencies_query(state: &BackendState, args: &Value) -> NResult<Depen
     })
 }
 
+pub(crate) fn external_line(result: &DepPath) -> String {
+    if result.external_names.is_empty() {
+        format!("external: {}", result.external_count)
+    } else {
+        format!(
+            "external: {} ({})",
+            result.external_count,
+            result.external_names.join(", ")
+        )
+    }
+}
+
+struct DependenciesOutput {
+    header_lines: Vec<String>,
+    footer_lines: Vec<String>,
+    items: Vec<String>,
+}
+
 fn render_dependency_path(
     graph: &DepGraph,
     cname: &str,
     reverse: bool,
     depth: u32,
-) -> NResult<Vec<String>> {
+) -> NResult<DependenciesOutput> {
     if !graph.workspace.contains(cname) {
         let mut names: Vec<String> = graph.workspace.iter().cloned().collect();
         names.sort();
@@ -248,22 +270,29 @@ fn render_dependency_path(
         return Err(e);
     }
     let result = compute_dep_path(graph, cname, reverse, depth);
-    let mut lines = vec![format!("external: {}", result.external_count)];
-    for (a, b) in &result.edges {
-        lines.push(format!("{} -> {}", a, b));
-    }
-    if result.edges.is_empty() {
-        lines.push("(no workspace dependency edges)".to_string());
-    }
-    Ok(lines)
+    let items: Vec<String> = result
+        .edges
+        .iter()
+        .map(|(a, b)| format!("{} -> {}", a, b))
+        .collect();
+    let footer_lines = if items.is_empty() {
+        vec!["(no workspace dependency edges)".to_string()]
+    } else {
+        Vec::new()
+    };
+    Ok(DependenciesOutput {
+        header_lines: vec![external_line(&result)],
+        footer_lines,
+        items,
+    })
 }
 
-fn compute_dependencies_items(
+fn compute_dependencies_output(
     root: PathBuf,
     crate_name: Option<String>,
     reverse: bool,
     depth: u32,
-) -> NResult<Vec<String>> {
+) -> NResult<DependenciesOutput> {
     let mut cmd = cargo_metadata::MetadataCommand::new();
     cmd.current_dir(&root);
     let meta = cmd
@@ -271,7 +300,11 @@ fn compute_dependencies_items(
         .map_err(|e| NavError::backend_failed(format!("cargo metadata failed: {e}")))?;
     let graph = dependency_graph_from_metadata(&meta);
     match crate_name {
-        None => Ok(render_dep_summary(&graph, reverse)),
+        None => Ok(DependenciesOutput {
+            header_lines: Vec::new(),
+            footer_lines: Vec::new(),
+            items: render_dep_summary(&graph, reverse),
+        }),
         Some(cname) => render_dependency_path(&graph, &cname, reverse, depth),
     }
 }
@@ -286,15 +319,15 @@ pub(crate) async fn tool_dependencies(
     let crate_c = q.crate_name.clone();
     let reverse = q.reverse;
     let depth = q.depth;
-    let items = tokio::task::spawn_blocking(move || {
-        compute_dependencies_items(root, crate_c, reverse, depth)
+    let output = tokio::task::spawn_blocking(move || {
+        compute_dependencies_output(root, crate_c, reverse, depth)
     })
     .await
     .map_err(|e| NavError::backend_failed(format!("dependencies task failed: {e}")))??;
-    let raw = raw_of_rendered(&items);
+    let raw = raw_of_rendered(&output.items);
     let normalized = json!({"crate": q.crate_name, "reverse": reverse, "depth": depth});
     let qh = query_hash("dependencies", &normalized);
-    let fp = fingerprint_lines(&items);
+    let fp = fingerprint_lines(&output.items);
     let header = match &q.crate_name {
         Some(c) => format!(
             "dependencies: {} (reverse: {}, depth: {})",
@@ -302,12 +335,14 @@ pub(crate) async fn tool_dependencies(
         ),
         None => format!("dependencies: workspace summary (reverse: {})", reverse),
     };
-    let headers = vec![header];
+    let mut headers = vec![header];
+    headers.extend(output.header_lines);
     let page = shape_page(ShapeRequest {
-        items: &items,
+        items: &output.items,
         item_groups: None,
         group_summary: None,
         header_lines: &headers,
+        footer_lines: &output.footer_lines,
         max_chars: q.max,
         cursor_raw: q.cursor.as_deref(),
         qhash: &qh,
@@ -315,4 +350,28 @@ pub(crate) async fn tool_dependencies(
         oversize: OversizePolicy::TruncateItem,
     })?;
     Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_dep_path, external_line, DepGraph};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn external_line_lists_sorted_distinct_names() {
+        let workspace: BTreeSet<String> = ["app".to_string()].into_iter().collect();
+        let graph = DepGraph::new(
+            workspace,
+            vec![
+                ("app".into(), "zeta".into()),
+                ("app".into(), "alpha".into()),
+                ("app".into(), "alpha".into()),
+                ("app".into(), "beta".into()),
+            ],
+        );
+        let result = compute_dep_path(&graph, "app", false, 1);
+        assert_eq!(result.external_count, 3);
+        assert_eq!(result.external_names, vec!["alpha", "beta", "zeta"]);
+        assert_eq!(external_line(&result), "external: 3 (alpha, beta, zeta)");
+    }
 }

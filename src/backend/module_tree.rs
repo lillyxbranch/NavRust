@@ -14,6 +14,7 @@ use ast_grep_language::SupportLang;
 use ast_grep_outline::model::{OutlineItem, SymbolType};
 use cargo_metadata::{Metadata, Package, Target, TargetKind};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +275,7 @@ struct ModuleWalk<'a> {
     workspace_root: &'a Path,
     max_depth: u32,
     test_globs: &'a TestGlobs,
+    saw_macro_rules: Cell<bool>,
 }
 
 impl ModuleWalk<'_> {
@@ -318,6 +320,9 @@ impl ModuleWalk<'_> {
         let source = std::fs::read_to_string(path).map_err(|e| {
             NavError::backend_failed(format!("cannot read {}: {e}", path.display()))
         })?;
+        if source.contains("macro_rules!") {
+            self.saw_macro_rules.set(true);
+        }
         let rel = display_relative(self.workspace_root, path);
         let sum = summarize_rust_source_with_globs(&source, &rel, self.test_globs)?;
         let mut line = format!(
@@ -388,14 +393,14 @@ fn summarize_tree_file_summary(sum: &ModuleFileSummary, display: &str) -> String
     line
 }
 
-/// Render a module tree or single-file summary rooted at `path_arg` with
-/// explicit `[grouping] test_globs`.
-pub fn render_module_tree_at_with_globs(
+/// Render a module tree or single-file summary parts (items, footer notes)
+/// rooted at `path_arg` with explicit `[grouping] test_globs`.
+pub fn render_module_tree_at_parts_with_globs(
     workspace_root: &Path,
     path_arg: &str,
     depth: u32,
     test_globs: &TestGlobs,
-) -> NResult<Vec<String>> {
+) -> NResult<(Vec<String>, Vec<String>)> {
     let raw = Path::new(path_arg);
     let resolved = if raw.is_absolute() {
         raw.to_path_buf()
@@ -413,13 +418,19 @@ pub fn render_module_tree_at_with_globs(
             NavError::backend_failed(format!("cannot read {}: {e}", resolved.display()))
         })?;
         let sum = summarize_rust_source_with_globs(&source, &display, test_globs)?;
-        return Ok(vec![summarize_tree_file_summary(&sum, &display)]);
+        let footers = if source.contains("macro_rules!") {
+            vec!["note: macro_rules!-generated items may be omitted".to_string()]
+        } else {
+            Vec::new()
+        };
+        return Ok((vec![summarize_tree_file_summary(&sum, &display)], footers));
     }
     let mut out: Vec<String> = Vec::new();
     let walker = ModuleWalk {
         workspace_root,
         max_depth: depth,
         test_globs,
+        saw_macro_rules: Cell::new(false),
     };
     let (files, lines) = walker.walk(&resolved, 2, 1, &mut out)?;
     let mut result = vec![format!(
@@ -427,7 +438,26 @@ pub fn render_module_tree_at_with_globs(
         display, files, lines
     )];
     result.extend(out);
-    Ok(result)
+    let footers = if walker.saw_macro_rules.get() {
+        vec!["note: macro_rules!-generated items may be omitted".to_string()]
+    } else {
+        Vec::new()
+    };
+    Ok((result, footers))
+}
+
+/// Render a module tree or single-file summary rooted at `path_arg` with
+/// explicit `[grouping] test_globs`.
+pub fn render_module_tree_at_with_globs(
+    workspace_root: &Path,
+    path_arg: &str,
+    depth: u32,
+    test_globs: &TestGlobs,
+) -> NResult<Vec<String>> {
+    let (mut items, footers) =
+        render_module_tree_at_parts_with_globs(workspace_root, path_arg, depth, test_globs)?;
+    items.extend(footers);
+    Ok(items)
 }
 
 fn is_library_target_kind(kind: &TargetKind) -> bool {
@@ -499,12 +529,12 @@ fn workspace_package<'a>(meta: &'a Metadata, cname: &str) -> NResult<&'a Package
         })
 }
 
-fn render_crate_tree(
+fn render_crate_tree_parts(
     root: &Path,
     cname: &str,
     depth: u32,
     test_globs: &TestGlobs,
-) -> NResult<Vec<String>> {
+) -> NResult<(Vec<String>, Vec<String>)> {
     let mut cmd = cargo_metadata::MetadataCommand::new();
     cmd.current_dir(root).no_deps();
     let meta = cmd
@@ -514,14 +544,18 @@ fn render_crate_tree(
     let src = find_crate_target(pkg)
         .ok_or_else(|| NavError::not_found(format!("no target found for crate '{cname}'")))?;
     let src_dir = target_src_dir(src);
-    let mut lines =
-        render_module_tree_at_with_globs(root, &src_dir.to_string_lossy(), depth, test_globs)?;
-    if let Some(first) = lines.first_mut() {
+    let (mut items, footers) = render_module_tree_at_parts_with_globs(
+        root,
+        &src_dir.to_string_lossy(),
+        depth,
+        test_globs,
+    )?;
+    if let Some(first) = items.first_mut() {
         let display = display_relative(root, &src_dir);
         let (f, l) = count_rs_tree(&src_dir).unwrap_or((0, 0));
         *first = format!("crate {}: {} ({} files, {} lines)", cname, display, f, l);
     }
-    Ok(lines)
+    Ok((items, footers))
 }
 
 fn render_workspace_summary(root: &Path) -> NResult<Vec<String>> {
@@ -550,20 +584,20 @@ fn render_workspace_summary(root: &Path) -> NResult<Vec<String>> {
     Ok(lines)
 }
 
-fn compute_module_tree_items(
+fn compute_module_tree_parts(
     root: PathBuf,
     crate_name: Option<String>,
     path_arg: Option<String>,
     depth: u32,
     test_globs: TestGlobs,
-) -> NResult<Vec<String>> {
+) -> NResult<(Vec<String>, Vec<String>)> {
     if let Some(cname) = crate_name {
-        return render_crate_tree(&root, &cname, depth, &test_globs);
+        return render_crate_tree_parts(&root, &cname, depth, &test_globs);
     }
     if let Some(p) = path_arg {
-        return render_module_tree_at_with_globs(&root, &p, depth, &test_globs);
+        return render_module_tree_at_parts_with_globs(&root, &p, depth, &test_globs);
     }
-    render_workspace_summary(&root)
+    Ok((render_workspace_summary(&root)?, Vec::new()))
 }
 
 struct ModuleTreeQuery {
@@ -621,23 +655,33 @@ pub(crate) async fn tool_module_tree(
     let path_c = q.path_arg.clone();
     let test_globs = state.test_globs.clone();
     let depth = q.depth;
-    let items = tokio::task::spawn_blocking(move || {
-        compute_module_tree_items(root, crate_c, path_c, depth, test_globs)
+    let (items, footer_lines) = tokio::task::spawn_blocking(move || {
+        compute_module_tree_parts(root, crate_c, path_c, depth, test_globs)
     })
     .await
     .map_err(|e| NavError::backend_failed(format!("module_tree task failed: {e}")))??;
-    if items.is_empty() {
+    if items.is_empty() && footer_lines.is_empty() {
         return Err(NavError::not_found("no module tree entries found"));
     }
-    let raw = raw_of_rendered(&items);
+    let (header_lines, item_lines) = if q.crate_name.is_some() || q.path_arg.is_some() {
+        if items.is_empty() {
+            (Vec::new(), items)
+        } else {
+            (vec![items[0].clone()], items[1..].to_vec())
+        }
+    } else {
+        (Vec::new(), items)
+    };
+    let raw = raw_of_rendered(&item_lines);
     let normalized = json!({"crate": q.crate_name, "path": q.path_arg, "depth": depth});
     let qh = query_hash("module_tree", &normalized);
-    let fp = fingerprint_lines(&items);
+    let fp = fingerprint_lines(&item_lines);
     let page = shape_page(ShapeRequest {
-        items: &items,
+        items: &item_lines,
         item_groups: None,
         group_summary: None,
-        header_lines: &[],
+        header_lines: &header_lines,
+        footer_lines: &footer_lines,
         max_chars: q.max,
         cursor_raw: q.cursor.as_deref(),
         qhash: &qh,

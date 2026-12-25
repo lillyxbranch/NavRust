@@ -521,3 +521,46 @@ fn invalid_config_rejected_at_startup_by_serve_mcp_and_call() {
         assert!(stderr.contains("version"), "{args:?}: {stderr}");
     }
 }
+
+#[tokio::test]
+async fn unknown_arguments_are_rejected_with_structured_invalid_args() {
+    let root_tmp = tempfile::tempdir().unwrap();
+    let root = root_tmp.path().to_path_buf();
+    write(&root, "src/lib.rs", "pub fn needle() {}\n");
+    let state = BackendState::new(root).unwrap();
+    let cases = [
+        (
+            "text_search",
+            json!({"query": "needle", "path": "src/lib.rs"}),
+            "use glob",
+        ),
+        (
+            "text_search",
+            json!({"query": "needle", "paths": "src"}),
+            "use glob",
+        ),
+        ("diff_context", json!({"path": "src/lib.rs"}), "use paths"),
+        ("changes_since", json!({"path": "src/lib.rs"}), "use paths"),
+        ("module_tree", json!({"package": "demo"}), "use crate"),
+        (
+            "symbol_search",
+            json!({"query": "needle", "path": "src/lib.rs"}),
+            "accepted arguments",
+        ),
+    ];
+    for (tool, args, hint_needle) in cases {
+        let (err, raw) = match execute_tool(&state, tool, &args).await {
+            Ok(out) => panic!("{tool} should reject {args}: {}", out.text),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, CODE_INVALID_ARGS, "{tool}: {err}");
+        assert!(
+            err.message.starts_with("unknown argument '"),
+            "{tool}: {}",
+            err.message
+        );
+        assert!(err.message.contains(tool), "{tool}: {}", err.message);
+        assert!(err.hint.contains(hint_needle), "{tool}: {}", err.hint);
+        assert_eq!(raw, 0);
+    }
+}

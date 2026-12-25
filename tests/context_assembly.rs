@@ -6,6 +6,7 @@ use navrust::backend::*;
 fn sample_context_data() -> ContextData {
     ContextData {
         header: "demo [FUNCTION] src/lib.rs:10:1".to_string(),
+        type_like: false,
         signature: vec!["pub fn demo(x: i64) -> i64".to_string()],
         documentation: vec![
             "First doc line.".to_string(),
@@ -147,7 +148,6 @@ fn context_budget_clipping_has_continuation_for_every_requested_section() {
         "callers detail clipped:",
         "tests detail clipped:",
         "callees detail clipped:",
-        "references: 22 (src 1, tests 21, bench 0, other 0) via references",
         "implementations: 8 (src 2, tests 6, bench 0, other 0) via implementations",
         "implementations detail clipped:",
     ] {
@@ -273,4 +273,78 @@ fn impact_grouping_and_headers() {
     assert!(plan.items.iter().any(|l| l == "p1 src/a.rs:10:1"));
     assert!(plan.items.iter().any(|l| l == "t3 tests/b.rs:7:1"));
     assert!(plan.items.iter().any(|l| l == "src/a.rs (2)"));
+}
+
+#[test]
+fn context_references_only_is_not_truncated_and_has_no_continuation() {
+    let data = sample_context_data();
+    let r = render_context(&data, &[ContextSection::References], 8000);
+    assert!(!r.truncated, "{}", r.text);
+    assert!(!r.text.contains("continuation:"), "{}", r.text);
+    assert!(
+        r.text
+            .contains("total: 22 (src 1, tests 21, bench 0, other 0)"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn context_zero_or_fully_shown_implementations_have_no_continuation() {
+    let mut data = sample_context_data();
+    data.implementation_lines.clear();
+    data.implementation_total = 0;
+    data.implementation_groups.clear();
+    let r = render_context(&data, &[ContextSection::Implementations], 8000);
+    assert!(!r.truncated, "{}", r.text);
+    assert!(!r.text.contains("continuation:"), "{}", r.text);
+
+    let mut data = sample_context_data();
+    data.implementation_lines.truncate(2);
+    data.implementation_total = 2;
+    data.implementation_groups = vec![("src".into(), 2)];
+    let r = render_context(&data, &[ContextSection::Implementations], 8000);
+    assert!(!r.truncated, "{}", r.text);
+    assert!(!r.text.contains("continuation:"), "{}", r.text);
+}
+
+#[test]
+fn context_clipped_source_and_implementations_set_truncated_and_continuations() {
+    let data = sample_context_data();
+    let r = render_context(
+        &data,
+        &[ContextSection::Source, ContextSection::Implementations],
+        8000,
+    );
+    assert!(r.truncated, "{}", r.text);
+    assert!(r.text.contains("source clipped"), "{}", r.text);
+    assert!(
+        r.text.contains("implementations detail clipped: 5 of 8"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("continuation:"), "{}", r.text);
+}
+
+#[test]
+fn type_like_context_notes_empty_call_hierarchy_sections() {
+    let mut data = sample_context_data();
+    data.type_like = true;
+    data.production_callers.clear();
+    data.test_callers.clear();
+    data.workspace_callees.clear();
+    data.workspace_callee_tests = 0;
+    let r = render_context(
+        &data,
+        &[
+            ContextSection::Callers,
+            ContextSection::Tests,
+            ContextSection::Callees,
+        ],
+        8000,
+    );
+    let note =
+        "(call hierarchy tracks function calls only; use references/implementations for types)";
+    assert_eq!(r.text.matches(note).count(), 3, "{}", r.text);
+    assert!(!r.truncated, "{}", r.text);
 }

@@ -5,9 +5,8 @@ use crate::backend::{
     LocationRow, ToolOutcome,
 };
 use crate::core::{
-    fingerprint_lines, get_bool_arg, get_cursor_arg, normalize_symbol_kind, parse_target,
-    path_to_file_uri, query_hash, sha256_hex, shape_page, NResult, NavError, OversizePolicy,
-    ShapeRequest, Target,
+    fingerprint_lines, get_bool_arg, get_cursor_arg, parse_target, path_to_file_uri, query_hash,
+    sha256_hex, shape_page, NResult, NavError, OversizePolicy, ShapeRequest, Target,
 };
 use crate::event_log;
 use racli::client::Client;
@@ -23,7 +22,6 @@ pub(crate) struct SourceCollection {
     pub(crate) headers: Vec<String>,
     pub(crate) lines: Vec<String>,
     pub(crate) source_text_for_hash: String,
-    pub(crate) found_source: bool,
 }
 
 pub(crate) fn declaration_of_target(t: &RacliTarget) -> (DeclarationLocation, String) {
@@ -56,7 +54,6 @@ struct SourceCollector<'a> {
     headers: Vec<String>,
     lines: Vec<String>,
     hash_input: String,
-    found_source: bool,
 }
 
 impl SourceCollector<'_> {
@@ -106,7 +103,6 @@ impl SourceCollector<'_> {
             event_log!("[navrust] definition_details: {e}");
         }
         if let Some(src) = &details.source {
-            self.found_source = true;
             self.hash_input.push_str(&src.text);
             self.hash_input.push('\n');
             for l in numbered_source(&src.text, src.range.start.line) {
@@ -135,7 +131,6 @@ pub(crate) async fn collect_source_lines(
         headers: Vec::new(),
         lines: Vec::new(),
         hash_input: String::new(),
-        found_source: false,
     };
     for t in resolved {
         collector.collect_target(t).await?;
@@ -144,7 +139,6 @@ pub(crate) async fn collect_source_lines(
         headers: collector.headers,
         lines: collector.lines,
         source_text_for_hash: collector.hash_input,
-        found_source: collector.found_source,
     })
 }
 
@@ -165,11 +159,19 @@ fn shape_source_outcome(
 ) -> NResult<ToolOutcome> {
     let fp = source_page_fingerprint(&col.lines, &col.source_text_for_hash);
     let raw = raw_of_rendered(&col.lines);
+    let mut header_lines = col.headers.clone();
+    if col.lines.is_empty() && !col.headers.is_empty() {
+        header_lines.push(
+            "note: no source available for this definition (macro-generated symbols may have no source)"
+                .to_string(),
+        );
+    }
     let page = shape_page(ShapeRequest {
         items: &col.lines,
         item_groups: None,
         group_summary: None,
-        header_lines: &col.headers,
+        header_lines: &header_lines,
+        footer_lines: &[],
         max_chars: max,
         cursor_raw: cursor,
         qhash: qh,
@@ -177,6 +179,22 @@ fn shape_source_outcome(
         oversize: OversizePolicy::AllowFull,
     })?;
     Ok(ToolOutcome::fresh(page.text, page.truncated, raw))
+}
+
+fn shape_resolved_source(
+    col: &SourceCollection,
+    target: &Target,
+    qh: &str,
+    max: usize,
+    cursor: Option<&str>,
+) -> NResult<ToolOutcome> {
+    if col.headers.is_empty() {
+        return Err(NavError::not_found(format!(
+            "no source found for {}",
+            target.summary()
+        )));
+    }
+    shape_source_outcome(col, qh, max, cursor)
 }
 
 struct DefinitionArgs {
@@ -194,8 +212,7 @@ async fn resolve_definition_request(
     ctx: &mut Ctx,
     args: &Value,
 ) -> NResult<(DefinitionArgs, Vec<RacliTarget>)> {
-    let (target, kind_raw, glob) = parse_target(args)?;
-    let kind = kind_raw.as_ref().map(|k| normalize_symbol_kind(k));
+    let (target, kind, glob) = parse_target(args)?;
     let hover = get_bool_arg(args, "hover", true)?;
     let source = get_bool_arg(args, "source", false)?;
     let max = state.parse_max_chars(args)?;
@@ -321,13 +338,7 @@ async fn definition_source_outcome(
     cursor: Option<&str>,
 ) -> NResult<ToolOutcome> {
     let col = collect_source_lines(state, ctx, resolved).await?;
-    if col.headers.is_empty() {
-        return Err(NavError::not_found(format!(
-            "no definition found for {}",
-            target.summary()
-        )));
-    }
-    shape_source_outcome(&col, qh, max, cursor)
+    shape_resolved_source(&col, target, qh, max, cursor)
 }
 
 async fn definition_rows_outcome(
@@ -354,6 +365,7 @@ async fn definition_rows_outcome(
         item_groups: None,
         group_summary: None,
         header_lines: &[],
+        footer_lines: &[],
         max_chars: req.max,
         cursor_raw: req.cursor.as_deref(),
         qhash: qh,
@@ -397,8 +409,7 @@ pub(crate) async fn tool_symbol_source(
     ctx: &mut Ctx,
     args: &Value,
 ) -> NResult<ToolOutcome> {
-    let (target, kind_raw, glob) = parse_target(args)?;
-    let kind = kind_raw.as_ref().map(|k| normalize_symbol_kind(k));
+    let (target, kind, glob) = parse_target(args)?;
     let max = state.parse_max_chars(args)?;
     let cursor = get_cursor_arg(args)?;
     let (resolved, errors) = resolve_targets(state, ctx, &target, &kind, &glob).await?;
@@ -408,15 +419,9 @@ pub(crate) async fn tool_symbol_source(
         check_resolved(None, &resolved, &errors)?;
     }
     let col = collect_source_lines(state, ctx, &resolved).await?;
-    if col.lines.is_empty() || !col.found_source {
-        return Err(NavError::not_found(format!(
-            "no source found for {}",
-            target.summary()
-        )));
-    }
     let normalized = json!({"target": target.normalized_value(), "kind": kind, "glob": glob});
     let qh = query_hash("symbol_source", &normalized);
-    shape_source_outcome(&col, &qh, max, cursor.as_deref())
+    shape_resolved_source(&col, &target, &qh, max, cursor.as_deref())
 }
 
 #[cfg(test)]
@@ -451,7 +456,6 @@ mod tests {
                 "  10  pub fn render(&self) {}".to_string(),
             ],
             source_text_for_hash: "fn render() {}".to_string(),
-            found_source: true,
         };
         let out = shape_source_outcome(&col, "qh", 8000, None).unwrap();
         assert!(out.text.starts_with("total: 2\n"), "{}", out.text);
@@ -464,5 +468,30 @@ mod tests {
             .contains("src/widget.rs:20:1 Widget::other [METHOD]"));
         assert_eq!(out.raw_chars, raw_of_rendered(&col.lines));
         assert!(!out.truncated);
+    }
+
+    #[test]
+    fn source_page_with_no_source_lines_keeps_header_and_adds_note() {
+        let col = SourceCollection {
+            headers: vec!["src/open.rs:167:5 Open [STRUCT]".to_string()],
+            lines: Vec::new(),
+            source_text_for_hash: String::new(),
+        };
+        let out = shape_source_outcome(&col, "qh", 8000, None).unwrap();
+        assert!(out.text.starts_with("total: 0\n"), "{}", out.text);
+        assert!(out.text.contains("showing: 0 of 0\n"), "{}", out.text);
+        assert!(
+            out.text.contains("src/open.rs:167:5 Open [STRUCT]"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains(
+                "note: no source available for this definition (macro-generated symbols may have no source)"
+            ),
+            "{}",
+            out.text
+        );
+        assert_eq!(out.raw_chars, 0);
     }
 }

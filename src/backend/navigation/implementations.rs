@@ -1,12 +1,11 @@
 use crate::backend::{
-    check_resolved, classify_location, declaration_of_target, dedup_rows, loc_start,
-    raw_of_rendered, resolve_targets, row_from_location, BackendState, Ctx, LocationRow,
-    ToolOutcome,
+    check_resolved, classify_location, declaration_of_target, dedup_rows,
+    filter_implementation_rows, loc_start, raw_of_rendered, resolve_targets, row_from_location,
+    BackendState, Ctx, LocationRow, ToolOutcome,
 };
 use crate::core::{
-    fingerprint_locations, get_cursor_arg, normalize_symbol_kind, parse_target, query_hash,
-    shape_page, NResult, NavError, OversizePolicy, ShapeRequest, Target, CODE_NOT_FOUND,
-    GROUP_ORDER,
+    fingerprint_locations, get_cursor_arg, parse_target, query_hash, shape_page, NResult, NavError,
+    OversizePolicy, ShapeRequest, Target, CODE_NOT_FOUND, GROUP_ORDER,
 };
 use racli::client::Client;
 use racli::symbol::Target as RacliTarget;
@@ -51,7 +50,7 @@ async fn fetch_implementation_rows(
         rows.push(row_from_location(loc, rendered));
     }
     let (deduped, _dups) = dedup_rows(rows);
-    Ok(deduped)
+    Ok(filter_implementation_rows(deduped))
 }
 
 async fn classify_implementation_rows(
@@ -111,8 +110,7 @@ pub(crate) async fn tool_implementations(
     ctx: &mut Ctx,
     args: &Value,
 ) -> NResult<ToolOutcome> {
-    let (target, kind_raw, glob) = parse_target(args)?;
-    let kind = kind_raw.as_ref().map(|k| normalize_symbol_kind(k));
+    let (target, kind, glob) = parse_target(args)?;
     let max = state.parse_max_chars(args)?;
     let cursor = get_cursor_arg(args)?;
     let (resolved, errors) = resolve_targets(state, ctx, &target, &kind, &glob).await?;
@@ -140,6 +138,7 @@ pub(crate) async fn tool_implementations(
         item_groups: Some(&groups),
         group_summary: Some(&group_summary),
         header_lines: &header_lines,
+        footer_lines: &[],
         max_chars: max,
         cursor_raw: cursor.as_deref(),
         qhash: &qh,

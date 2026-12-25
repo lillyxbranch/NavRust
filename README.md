@@ -8,8 +8,9 @@ NavRust wraps existing Rust tooling rather than reimplementing it:
 
 - **racli library (`racli = "=0.4.0"`)**: the daemon holds one persistent typed gRPC client
   (`racli::client::Client`, one channel reused across queries) to a supervised `racli server` child
-  (cwd = workspace root). Symbol resolution uses `racli::symbol::targets`; hover/source formatting
-  uses `racli::definition_details` (`definition_details`, `hover_text`, `numbered_source`); location
+  (cwd = workspace root, spawned with `--symbol-search-limit 10000` instead of the default 1000).
+  Symbol resolution uses `racli::symbol::targets`; hover/source formatting uses
+  `racli::definition_details` (`definition_details`, `hover_text`, `numbered_source`); location
   rendering uses `racli::text_position` (`display_path`, `position_text`, `SourceLines`).
 - **ast-grep libraries (`ast-grep-outline/core/language = "=0.51.4"`)**: `outline` parses Rust
   in-process with `SupportLang::Rust`, compiles the bundled Rust `DEFAULT_OUTLINE_RULES` once
@@ -38,7 +39,7 @@ cargo build --release --locked
 cargo install --path . --locked
 ```
 
-This installs `navrust` (version from `Cargo.toml`, currently `0.1.4`). `navrust --help` prints the
+This installs `navrust` (version from `Cargo.toml`, currently `0.1.5`). `navrust --help` prints the
 usage summary and exits 0.
 
 ## Quick start
@@ -225,7 +226,7 @@ Every request must carry `params._meta` with:
 Missing or malformed required fields return JSON-RPC `-32602`. An unsupported version returns
 `-32022` (`UnsupportedProtocolVersionError`) with `error.data = {"supported": ["2026-07-28"],
 "requested": "<client value>"}`. Every result includes `_meta["io.modelcontextprotocol/serverInfo"]
-= {"name": "navrust", "version": "0.1.4"}`.
+= {"name": "navrust", "version": "0.1.5"}`.
 
 - **`server/discover`** returns `resultType: "complete"`, `supportedVersions: ["2026-07-28"]`,
   `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`, `instructions` (from
@@ -248,34 +249,60 @@ newline.
 
 All 15 tools are read-only and return shaped text: metadata lines first (`total: N`, `showing: X of
 Y`, `truncated: true/false`, `cursor: <opaque>` when truncated), then extra header lines, group
-counts, and items one per line. Budgets use `[budgets] max_chars` (built-in 8000), with per-call
-`max_chars` clamped to `[1000, [budgets] max_chars_cap]` (built-in 32000); totals are always shown.
+counts, and items one per line. Every tool's `total`/`showing` counts result items only; headers,
+footers, group summaries, `module_tree` root headers, `dependencies` external summaries and
+`outline` category summaries are non-counted (and still included in the character budget). Budgets
+use `[budgets] max_chars` (built-in 8000), with per-call `max_chars` clamped to `[1000, [budgets]
+max_chars_cap]` (built-in 32000); totals are always shown.
+
+Unknown top-level arguments are rejected server-side with `INVALID_ARGS` (e.g. `unknown argument
+'path' for text_search`), naming the accepted arguments; target tools also accept top-level `kind`/
+`glob`. The MCP schema is mirrored by this server-side allowlist, so a silently ignored argument is
+an error.
 
 Cursors are v2: base64url(JSON `{v:2, off, qhash, total, fp}`). `qhash` covers `(tool, normalized
 args including filters, excluding max_chars/cursor)`; `fp` is the result-set fingerprint (ordered
 `(uri/line/col)` tuples for locations, rendered-line hash for outline, source SHA-256 plus
 rendered-line hash for source pages). The backend query is re-run per page; a changed query, total
-or fingerprint (even with the same total) yields `STALE_CURSOR` with expected/actual prefixes. Pages
-are disjoint and in backend order. Old v1 cursors are rejected as `INVALID_CURSOR`.
+or fingerprint yields `STALE_CURSOR` with full expected/actual fingerprints and a note that
+changing target form, kind, glob or other query arguments changes the query hash. Changing
+`max_chars` does not invalidate a cursor. Pages are disjoint and in backend order. Old v1 cursors
+are rejected as `INVALID_CURSOR`.
 
 Targets are `{"symbol":"Widget::render"}` XOR
 `{"path":"crates/demo/src/lib.rs","line":42,"character":5}` (1-based API). For a symbol target, more
 than one distinct definition yields `AMBIGUOUS` (up to 10 candidates `name [kind] path:line`, hint
 to add `kind`/`glob` or use a position); zero yields `NOT_FOUND`. Qualified symbol names
 (`Type::member` or `a::b::Type::member`) require the resolved definition's immediate container to
-match the qualifier's last segment; otherwise `NOT_FOUND` lists the rejected candidates. Position
-targets skip that check and `symbol_search` is exempt. `kind`/`glob` may sit beside `target` or
-inside it (top-level wins);
-for position targets they are accepted but do not filter. On semantic tools (`definition`,
-`references`, `symbol_source`, `callers`, `callees`, `implementations`, `impact`), `kind`/`glob`
-filter the **resolved symbol definition** (name resolution only), not the returned
-references/callers/callees/implementations/impact sites. Out-of-range positions (invalid
-offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` matches racli
-`SymbolKind` display names case-insensitively (`STRUCT`, `FUNCTION`, `METHOD`, `INTERFACE`,
-`ENUM`, `ENUM_MEMBER`, ...), with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
+match the qualifier's last segment (generic arguments like `ComponentRegistration<T>` are stripped).
+If the first attempt has no matching container, NavRust resolves the leaf name once and retries the
+qualifier filter; otherwise `NOT_FOUND` lists the rejected candidates. Re-export (`use` / `pub use`)
+sites are excluded from symbol-target definitions, including multi-line use trees.
+
+Position targets are validated before the backend call (missing file, directory and out-of-workspace
+paths return `INVALID_TARGET`; trailing-newline phantom lines are not counted, and character bounds
+use UTF-16 code units with end-of-line allowed). A valid position is canonicalized through
+`find_definition`, then `document_symbols` to synthesize a symbol-labelled target so downstream
+tools filter declarations and compute type-like behavior consistently; if no symbol is found the raw
+position is kept. `kind`/`glob` may sit beside `target` or inside it (top-level wins); for position
+targets they are accepted but do not filter.
+
+On semantic tools (`definition`, `references`, `symbol_source`, `callers`, `callees`,
+`implementations`, `context`, `impact`), `kind`/`glob` filter the **resolved symbol definition**
+(name resolution only), not the returned sites. Kind filters are validated and applied by NavRust
+(racli receives no kind): unknown kind → `INVALID_ARGS` listing accepted kinds; type aliases reported
+by rust-analyzer as `TYPE_PARAMETER` are normalized to `TYPE_ALIAS` when the source line is a `type`
+declaration; `type`, `type_alias` and `type_parameter` match aliases (and genuine type parameters);
+`method` matches `METHOD` and container-qualified `FUNCTION` (associated functions); `macro` matches
+`macro_rules!` definitions, which are labelled `[MACRO]`. Aliases include `trait`/`interface`,
+`const`/`constant`, `static`/`variable`, `module`/`mod`, `enum_member`/`variant`, etc.
 
 1. **`outline(path, depth?, imports?, tests?, visibility?, kind?, pattern?, max_chars?, cursor?)`**
-   — ast-grep-outline in-process (a directory path returns `INVALID_ARGS`; pass a Rust source file):
+   — ast-grep-outline in-process. Missing files remain `NOT_FOUND`; a directory returns `INVALID_ARGS`;
+   an existing file whose items are empty after filters returns a shaped empty success (`total: 0`)
+   with a note (`all outline items are in test code; pass tests:true to include them` or `no outline
+   items found (outline supports Rust source files)`). If source contains `macro_rules!`, a
+   non-counted note warns that macro-generated items may be omitted.
    - `depth` `1|2|3`, default `2`: `1` = top-level types/modules plus grouped summaries (impls
      grouped by self type with member counts, e.g. `L10-20 struct Widget · impl Widget: 3 methods`;
      remaining categories summarized with counts/ranges; imports summarized only); `2` = plus member
@@ -294,40 +321,50 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
      kept. Output kind names are friendly names (`mod`, `trait`, `impl`, `type`, `const`, `static`,
      `field`, `enumMember`, ...), mapped from `ast_grep_outline::model::SymbolType`. Ranges are
      always `L<start>-<end>`.
-2. **`symbol_search(query, kind?, scope?, max_chars?, cursor?)`** — workspace symbol search across
-   all symbol kinds (`searchKind=allSymbols`); `scope` is `"workspace"` (default) or
-   `"workspace-and-dependencies"`. Exact-name matches rank first (case-sensitive exact, then
+2. **`symbol_search(query, kind?, glob?, scope?, max_chars?, cursor?)`** — workspace symbol search
+   across all symbol kinds (`searchKind=allSymbols`); `scope` is `"workspace"` (default) or
+   `"workspace-and-dependencies"` (runs BOTH workspace and dependency searches and merges them,
+   workspace results first). Exact-name matches rank first (case-sensitive exact, then
    case-insensitive exact, then case-insensitive prefix), preserving rust-analyzer order within each
    tier. Qualified queries `Type::member` / `a::b::Type::member` search the leaf name and keep only
-   results whose `container_name` last segment matches the qualifier's last segment; unqualified
-   queries do not filter by container. Optional `kind` is a comma-separated case-insensitive result
-   filter (`function`/`fn`, `method`, `struct`, `enum`, `enum_member`/`variant`,
-   `trait`/`interface`, `const`/`constant`, `static`/`variable`, `module`/`mod`, `type` (matches
-   `TYPE_ALIAS`/`TYPE_PARAMETER`), `type_parameter`, `field`, ...). One line per symbol:
-   `name [KIND] path:line:col`; duplicates removed and cursor-paginated.
+   exact leaf-name matches whose `container_name` last segment (generic arguments stripped) matches
+   the qualifier; unqualified queries do not filter by container. Re-export sites are excluded.
+   Optional `kind` is a comma-separated case-insensitive result filter (`function`/`fn`, `method`
+   [includes container-qualified `FUNCTION`], `struct`, `enum`, `enum_member`/`variant`,
+   `trait`/`interface`, `const`/`constant`, `static`/`variable`, `module`/`mod`, `type`,
+   `type_parameter`, `field`, ..., `macro`); optional `glob` filters workspace-relative paths
+   (invalid glob → `INVALID_ARGS`). One line per symbol: `name [KIND] path:line:col`; duplicates
+   removed and cursor-paginated.
 3. **`definition(target, hover=true, source=false, kind?, glob?, max_chars?, cursor?)`** — resolved
    definitions (`find_definition`). Symbol targets resolve through re-exports to the underlying
    definition; the re-export site is not reported separately. `hover` extracts signature text from
-   hover markdown;
-   `source=true` shows the complete numbered source instead, one output line per item, paginated
-   losslessly (oversized single lines emitted whole; source SHA-256 in the fingerprint). `total`
-   counts numbered source lines only; the location header is a separate header line.
+   hover markdown, dropping bare module/type-path labels and duplicate lines while preserving the
+   no-fence fallback; `source=true` shows the complete numbered source instead, one output line per
+   item, paginated losslessly (oversized single lines emitted whole; source SHA-256 in the
+   fingerprint). `total` counts numbered source lines only; the location header is a separate header
+   line. If a resolved definition has no source (e.g. macro-generated), both `definition source=true`
+   and `symbol_source` return the same shaped `total: 0` result with a non-counted note instead of
+   one failing with `NOT_FOUND`.
 4. **`references(target, kind?, glob?, max_chars?, cursor?)`** — `find_references` at the resolved
    definition. Deduplicated by `(uri,start,end)` before counting/grouping/pagination; the
    declaration is excluded from items and `total` and shown as a separate `definition: path:line:col
    Name [KIND]` header. Grouped `src`/`tests`/`bench`/`other` with counts first, then
    `path:line:col: <source line>`. Test classification covers a `tests`/`test` path segment,
    `tests.rs`/`test_*.rs`/`*_test.rs`/`*_tests.rs` basenames, or lines in `tests`/`test_*`/`*_tests`
-   modules or `#[cfg(test)]` items (cached by file content hash).
+   modules or `#[cfg(test)]` items (cached by file content hash). For `TYPE_ALIAS` targets, synthetic
+   `Self` lines from unrelated generic impls are dropped; re-export (`use`/`pub use`) lines may still
+   appear among references (they are excluded only from symbolic definitions and `symbol_search`).
 5. **`symbol_source(target, kind?, glob?, max_chars?, cursor?)`** — complete item source via the
    same source path and line pagination as `definition source=true` (same line stream and cursor
-   fingerprint). `total` counts numbered source lines only; the location header is a separate
-   header line and is not counted.
+   fingerprint, including the no-source note for macro-generated definitions). `total` counts
+   numbered source lines only; the location header is a separate header line and is not counted.
 6. **`callers(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — inbound call hierarchy via
    `Client::prepare_call_hierarchy` + `Client::incoming_calls`; `depth` clamped to `[1,3]`.
    Deduplicated by caller location; target excluded; self-calls shown as `recursive: true (N
-   self-call sites)`; root is a `center:` header line. Groups `production:`/`tests:` (plus
-   `external:` for non-workspace paths); lines are `name path:line:col`.
+   self-call sites)`; root is a `center:` header line (the resolved target kind is used for macros/
+   aliases). Groups `production:`/`tests:` (plus `external:` for non-workspace paths); lines are
+   `name path:line:col`. If no call-hierarchy item exists for a type-like resolved target, `NOT_FOUND`
+   names `references` and `implementations` in its hint.
 7. **`callees(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — outbound call hierarchy via
    `Client::outgoing_calls`; same clamp/dedup/headers. Workspace callees are `production:`/`tests:`;
    non-workspace std/dependency paths go to a separate `external:` group.
@@ -335,7 +372,9 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
    `Client::find_implementations`. Ambiguous names (e.g. trait `Renderer` vs
    `WidgetError::Renderer`) return `AMBIGUOUS` unless `kind`/`glob` narrows them. Grouped
    `src`/`tests`/`bench`/`other` with counts first; each item shows the impl location plus `impl
-   Trait for Type` source. Test-scope ranges classify impls inside tests as `tests`.
+   Trait for Type` source. Test-scope ranges classify impls inside tests as `tests`. Derive
+   attribute rows and macro-invocation argument rows that are not actual impl declarations are
+   filtered; local types declared inside function bodies remain a documented rust-analyzer limitation.
 9. **`context(target, include?, max_chars?)`** — composite one-call context. `include` is a subset
    of `signature, documentation, source, callers, callees, references, implementations, tests`
    (default `["signature","documentation","callers","tests"]`), always rendered in canonical order.
@@ -344,10 +383,11 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
    few. **Not cursor-paged**: continuations go through specialized tools. Budget policy prioritizes
    metadata, definition header and `signature`, then water-fills the rest (largest section loses its
    last line first) with hard caps: documentation 6 lines, source 12, callees 20, implementations 5.
-   A `continuation:` section names every clipped/omitted requested section with counts and follow-up
-   tool (`source` → `symbol_source`, `references` → `references`, `callers`/`tests` → `callers`,
-   `callees` → `callees`, `implementations` → `implementations`); any clipping sets `truncated:
-   true`.
+   `truncated: true` and `continuation:` entries appear only for sections actually clipped
+   (`shown < available`); references are counts-only by design and never emit a continuation, and
+   zero-item or fully shown implementations do not either. For type-like targets, empty callers/
+   tests/callees summaries state that call hierarchy tracks function calls only and point to
+   references/implementations.
 10. **`impact(target, depth=1, kind?, glob?, max_chars?, cursor?)`** — affected-callers view.
     `depth` is strictly `1` or `2` (other values → `INVALID_ARGS`). Header reports
     `production_callers`, `test_coverage`, `direct_files_affected`; depth 2 adds bounded
@@ -360,13 +400,15 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
     default 2, clamped `[1,6]`. Walks `.rs` files skipping `target/`, summarizes each file with
     `lines=N` and top-level symbols/impl method counts via the in-process outline (cap 40 symbol
     tokens with `+K more`), marks test files/modules `[tests]`, and handles `mod.rs` plus submodule
-    directories. Cursor-paginated.
+    directories. The root `crate`/`path` line is a non-counted header, and a `macro_rules!` warning
+    note is added when relevant. Cursor-paginated.
 12. **`dependencies(crate?, reverse=false, depth=1, max_chars?, cursor?)`** — workspace crate
     dependencies from `cargo_metadata`'s typed `Resolve` graph (never parses `cargo tree` text).
     Omit `crate` for a workspace summary. Forward edges are `dependent -> dependency`;
     `reverse=true` walks dependents. `depth` default 1, clamped `[1,4]`. Workspace-internal edges
-    are sorted; external deps are counted as `external: N` (distinct names, never listed).
-    Cursor-paginated.
+    are sorted; for a crate query, a non-counted header line lists distinct external crate names
+    (`external: N (a, b, ...)`), while workspace summary lines keep per-crate counts. Only edge
+    lines are counted in `total`/cursor pages. Cursor-paginated.
 13. **`diff_context(base=HEAD, paths?, max_chars?, cursor?)`** — changed symbols and affected
     callers. Runs `git diff -U0 <base> -- '*.rs'` in the workspace root, maps hunks to the most
     specific enclosing outline symbol (method beats impl, field beats struct), and reports
@@ -374,7 +416,9 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
     Unmapped hunks are `path:start-end <unmapped> [NONE]` (changed lines outside any outline
     symbol; a `note:` header explains this when present); caller resolution failures are inline.
     Untracked `.rs` files are `[untracked]`; empty diffs report `no changes`; non-git repos return a
-    structured error. Cursor-paginated.
+    structured error. Results are cached per root/base/path filters/git-state signature (HEAD, diff and
+    untracked content hash; 60s TTL, bounded) so cursor pages and `changes_since` reuse them without
+    stale results. Cursor-paginated.
 14. **`text_search(query, fixed_string=false, case=smart, glob?, max_chars?, cursor?)`** —
     in-process grep-searcher/grep-regex/ignore/globset search. Honours `.gitignore`, skips hidden
     files, `.git/` and `target/`; `glob` filters workspace-relative paths (e.g. `crates/demo/**`,
@@ -419,9 +463,10 @@ pagination/shaping); for `text_search` it is the sum of matched line lengths des
 backend failure it is 0.
 
 Daemon-global caches: `test_ranges_cache` stores test-scope line ranges per workspace path validated
-by file SHA-256 (re-parsed only when content changes), and `outline_spans_cache` stores outline
-spans per `(path, file SHA-256)` (bounded to 4096 entries). RA responses are not cached across
-differing code states.
+by file SHA-256 (re-parsed only when content changes), `outline_spans_cache` stores outline spans
+per `(path, file SHA-256)` (bounded to 4096 entries), and the bounded `diff_context`/`changes_since`
+cache is keyed by canonical root, base, path filters and current Git state signature (60s TTL).
+RA responses are not cached across differing code states.
 
 `navrust gain` reads the configured log directory and reports in text and JSON (`--format json`),
 per tool and in `total`: `calls`, `raw_chars`, `returned_chars`, `saved_pct`, `truncations`,
@@ -480,12 +525,16 @@ implemented/tested in `src/bench/metrics.rs`; `/bench/reports/` is ignored by gi
   bounded lines and auto-start).
 - `src/gain.rs` — JSONL aggregation and gain metrics. `src/output.rs` — stdout/stderr helpers that
   ignore closed-pipe writes. `src/text_search.rs` — in-process text search.
+- `src/core/kind.rs` — shared kind tokens, validation and source-aware matching; `src/backend/
+  tool_args.rs` — authoritative per-tool top-level argument allowlists.
 - `src/backend/{mod,state,supervisor}.rs` — backend state, racli child/client supervision,
-  `execute_tool` and shared tool outcome.
+  `execute_tool` and shared tool outcome; `src/backend/source_scan.rs` — re-export/source-line
+  detection; `src/backend/impl_filter.rs` — derive/macro-argument/`Self` row filtering.
 - `src/backend/outline/{mod,extract,render}.rs`,
   `src/backend/navigation/{mod,search,definition,references,call_hierarchy,implementations,hover}.rs`,
-  `src/backend/diff/{mod,git,entries,tool}.rs`, plus
-  `{resolve,semantic,context,impact,module_tree,dependencies,changes_since}.rs` — target
+  `src/backend/diff/{mod,git,entries,tool}.rs`, `src/backend/resolve.rs` with
+  `src/backend/resolve/{targets,position}.rs`, plus
+  `{semantic,context,impact,module_tree,dependencies,changes_since}.rs` — target
   resolution/classification, outline, navigation, shared semantic collectors, context, impact,
   module tree, dependencies, diff context and changes_since.
 - `src/bench/runner/{mod,options,exec,report}.rs` + `src/bench/{mod,metrics}.rs` +
@@ -504,7 +553,7 @@ cargo test --locked
 cargo install --path . --locked
 ```
 
-`cargo test --locked` currently runs **152 tests**: 58 library unit, 5 main-binary unit, 89
+`cargo test --locked` currently runs **197 tests**: 93 library unit, 5 main-binary unit, 99
 integration and 0 doc tests. Install `protoc` before building (see [Requirements](#requirements)).
 
 ## Limitations and non-goals
@@ -522,9 +571,22 @@ integration and 0 doc tests. Install `protoc` before building (see [Requirements
   146 methods`, while depth `2` lists impl blocks and members; matching containers keep all their
   members.
 - `symbol_search` searches all symbol kinds with exact-name-first ranking; optional `kind` filters
-  the returned results.
-- Qualified symbol names require the resolved definition's immediate container to match the
-  qualifier's last segment; a mismatch returns `NOT_FOUND` listing the rejected candidates.
+  the returned results and `glob` filters workspace-relative paths. `workspace-and-dependencies`
+  runs both searches and merges them (workspace results first).
+- Qualified symbol names require the resolved definition's immediate container (generic arguments
+  stripped) to match the qualifier's last segment; a mismatch after the leaf-name retry returns
+  `NOT_FOUND` listing the rejected candidates.
+- `implementations` filters `#[derive...]` rows and macro-argument rows, but still cannot report
+  impls of local types declared inside function bodies (rust-analyzer limitation).
+- Position targets are canonicalized through `find_definition`/`document_symbols`; positions
+  outside the workspace, missing paths, directories and out-of-range lines/columns return
+  `INVALID_TARGET`. `outline` returns a shaped empty success with an explanatory note for existing
+  files with no items after filters; missing files remain `NOT_FOUND` and directories remain
+  `INVALID_ARGS`.
+- `context` sets `truncated: true` and emits `continuation:` only for sections with `shown <
+  available`; references are counts-only by design. For type-like targets, empty call-hierarchy
+  sections note that call hierarchy tracks function calls only and point to
+  references/implementations.
 - MCP support is intentionally limited to protocol `2026-07-28`; there is no legacy
   `initialize`/`ping` compatibility layer.
 

@@ -1,7 +1,7 @@
 {
   "tools": [
     {
-      "description": "Progressive structural outline of one Rust file via ast-grep (in-process). Ranges are always shown as L<start>-<end>. depth=1 (default 2) shows top-level types/modules only with grouped summaries (impls grouped by self type with member counts, remaining categories summarized); depth=2 adds member names (no signatures); depth=3 adds signatures. Built-in defaults: depth=2, imports=false, tests=false, visibility=all (overridable via [outline] in navrust.toml). Read-only, shaped text.",
+      "description": "Progressive structural outline of one Rust file via ast-grep (in-process). Ranges are always shown as L<start>-<end>. depth=1 (default 2) shows top-level types/modules only with grouped summaries (impls grouped by self type with member counts, remaining categories summarized); depth=2 adds member names (no signatures); depth=3 adds signatures. Built-in defaults: depth=2, imports=false, tests=false, visibility=all (overridable via [outline] in navrust.toml). Missing files remain NOT_FOUND and directories remain INVALID_ARGS; an existing file whose items are empty after filters returns a shaped empty success (total: 0) with an explanatory note (test-only vs non-Rust). When source contains macro_rules!, a non-counted note discloses that generated items may be omitted. Category summaries are non-counted footer lines. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -63,11 +63,15 @@
       "name": "outline"
     },
     {
-      "description": "Search workspace symbols by name across all symbol kinds (racli search with searchKind=allSymbols). Exact-name matches rank first (case-sensitive exact, then case-insensitive exact, then case-insensitive prefix), preserving rust-analyzer order within each tier. Qualified queries like Type::member or a::b::Type::member search the leaf name and keep only results whose container's last segment matches the qualifier. Optional kind filters returned results. Read-only, shaped text with total/showing/truncated/cursor header; duplicate results are deduplicated.",
+      "description": "Search workspace symbols by name across all symbol kinds (racli search with searchKind=allSymbols). With scope=workspace-and-dependencies, workspace and dependency searches are both run and merged (workspace results first). Exact-name matches rank first (case-sensitive exact, then case-insensitive exact, then case-insensitive prefix), preserving rust-analyzer order within each tier. Qualified queries like Type::member or a::b::Type::member search the leaf name and keep only exact leaf matches whose container's last segment (with generic arguments stripped) matches the qualifier. Re-export (use/pub use) sites are excluded. Optional kind filters returned results; optional glob filters workspace-relative paths. Read-only, shaped text with total/showing/truncated/cursor header; duplicate results are deduplicated.",
       "inputSchema": {
         "properties": {
           "cursor": {
             "description": "Opaque cursor from a previous truncated response",
+            "type": "string"
+          },
+          "glob": {
+            "description": "Optional workspace-relative glob filter for returned symbol paths (e.g. crates/demo/**/*.rs)",
             "type": "string"
           },
           "kind": {
@@ -84,7 +88,7 @@
           },
           "scope": {
             "default": "workspace",
-            "description": "Which crates to search (default workspace only)",
+            "description": "Which crates to search (workspace default; workspace-and-dependencies runs both workspace and dependency searches and merges them)",
             "enum": [
               "workspace",
               "workspace-and-dependencies"
@@ -100,7 +104,7 @@
       "name": "symbol_search"
     },
     {
-      "description": "Resolve a symbol (or a position) to its definition location(s) with signature hover text. If a symbol name matches multiple distinct definitions, returns an AMBIGUOUS error listing candidates - add kind/glob or use a position target. With source=true the complete source is emitted line-by-line and paginated losslessly (each source line is a unit; the cursor fingerprint includes the source text hash, so edits mid-pagination give STALE_CURSOR). Read-only, shaped text.",
+      "description": "Resolve a symbol (or a position) to its definition location(s) with signature hover text. If a symbol name matches multiple distinct definitions, returns an AMBIGUOUS error listing candidates - add kind/glob or use a position target. Symbol targets exclude re-export (use/pub use) sites; qualified names match the container's last segment with generic arguments stripped and retry the leaf name once. Kinds are normalized server-side (type/type_alias/type_parameter match aliases, method matches associated functions, macro matches macro_rules!), unknown kinds are INVALID_ARGS, and unknown arguments are rejected. Position targets are validated (missing/directory/outside/out-of-range return INVALID_TARGET) and canonicalized to a symbol target. With source=true the complete source is emitted line-by-line and paginated losslessly (each source line is a unit; the cursor fingerprint includes the source text hash, so edits mid-pagination give STALE_CURSOR); a resolved macro-generated symbol with no source returns total: 0 with a note, matching symbol_source. Hover text drops bare module/type labels and duplicate lines. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -169,7 +173,7 @@
       "name": "definition"
     },
     {
-      "description": "All references to a symbol (or at a position), grouped src/tests/bench/other with per-group counts first, one path:line:col location per line plus source snippet. The declaration is excluded from items/total and shown as a separate `definition:` header line. Results are deduplicated by (uri,start,end) before counting; tests includes tests/test directories, tests.rs/test_*.rs/*_test.rs/*_tests.rs basenames and source lines inside test modules or #[cfg(test)] items. Ambiguous symbol names return an AMBIGUOUS error (add kind/glob or use a position). Read-only, shaped text with pagination cursor.",
+      "description": "All references to a symbol (or at a position), grouped src/tests/bench/other with per-group counts first, one path:line:col location per line plus source snippet. The declaration is excluded from items/total and shown as a separate `definition:` header line. Position targets are canonicalized to a symbol target first. Results are deduplicated by (uri,start,end) before counting; tests includes tests/test directories, tests.rs/test_*.rs/*_test.rs/*_tests.rs basenames and source lines inside test modules or #[cfg(test)] items. For TYPE_ALIAS targets, synthetic Self lines from unrelated generic impls are dropped; re-export (use/pub use) lines may still appear among references. Ambiguous symbol names return an AMBIGUOUS error (add kind/glob or use a position). Read-only, shaped text with pagination cursor.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -228,7 +232,7 @@
       "name": "references"
     },
     {
-      "description": "Complete source of a symbol's definition(s) (fn/method/enum/struct/impl/trait), line-paginated losslessly with the same paging path as definition source=true. Cursor fingerprint includes SHA-256 of the source text; a file changed mid-pagination yields STALE_CURSOR. Read-only, shaped text.",
+      "description": "Complete source of a symbol's definition(s) (fn/method/enum/struct/impl), line-paginated losslessly with the same paging path as definition source=true. Cursor fingerprint includes SHA-256 of the source text; a file changed mid-pagination yields STALE_CURSOR. A resolved macro-generated symbol with no source returns the location header with total: 0 and a non-counted note (same shaped result as definition source=true). Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -287,7 +291,7 @@
       "name": "symbol_source"
     },
     {
-      "description": "Incoming call hierarchy (callers) of a symbol/position via racli prepare + incoming calls. depth is clamped to [1,3] (default 1). Results are deduplicated by caller location and grouped production/tests (plus external for non-workspace paths); the target itself is excluded from the list and self-calls are noted as `recursive: true (N self-call sites)`. One `name path:line:col` per line. Read-only, shaped text.",
+      "description": "Incoming call hierarchy (callers) of a symbol/position via racli prepare + incoming calls. Position targets are canonicalized to a symbol first. depth is clamped to [1,3] (default 1). Results are deduplicated by caller location and grouped production/tests (plus external for non-workspace paths); the target itself is excluded from the list and self-calls are noted as `recursive: true (N self-call sites)`. One `name path:line:col` per line. If no call-hierarchy item exists for a type-like resolved symbol, NOT_FOUND explains that call hierarchy tracks function calls only and points to references/implementations. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -351,7 +355,7 @@
       "name": "callers"
     },
     {
-      "description": "Outgoing call hierarchy (callees) of a symbol/position via racli prepare + outgoing calls. depth is clamped to [1,3] (default 1). Results are deduplicated by callee location and grouped production/tests for workspace paths, with non-workspace std/dependency toolchain paths in a separate `external:` group so core-library noise does not swamp workspace callees. One `name path:line:col` per line. Read-only, shaped text.",
+      "description": "Outgoing call hierarchy (callees) of a symbol/position via racli prepare + outgoing calls. Position targets are canonicalized to a symbol first. depth is clamped to [1,3] (default 1). Results are deduplicated by callee location and grouped production/tests for workspace paths, with non-workspace std/dependency toolchain paths in a separate `external:` group so core-library noise does not swamp workspace callees. One `name path:line:col` per line. If no call-hierarchy item exists for a type-like resolved symbol, NOT_FOUND explains that call hierarchy tracks function calls only and points to references/implementations. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -415,7 +419,7 @@
       "name": "callees"
     },
     {
-      "description": "Implementations of a trait/type (racli find-implementations). If the name resolves to >1 distinct definition (e.g. trait Renderer vs WidgetError::Renderer) returns AMBIGUOUS unless kind/glob narrows it (kind accepts trait/INTERFACE, etc.). Grouped src/tests/bench/other with the fixed test-scope classifier; each line shows the impl location and the `impl Trait for Type` source text. Read-only, shaped text.",
+      "description": "Implementations of a trait/type (racli find-implementations). If the name resolves to >1 distinct definition (e.g. trait Renderer vs WidgetError::Renderer) returns AMBIGUOUS unless kind/glob narrows it (kind accepts trait/INTERFACE, method, macro, type, etc.; unknown kinds are INVALID_ARGS). Grouped src/tests/bench/other with the fixed test-scope classifier; each line shows the impl location and the `impl Trait for Type` source text. #[derive...] attribute rows, duplicate same-line attribute rows and macro-argument/macro-invocation rows that are not actual impl declarations are filtered; impls of local types declared inside function bodies remain a rust-analyzer limitation. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "cursor": {
@@ -474,7 +478,7 @@
       "name": "implementations"
     },
     {
-      "description": "Composite one-call semantic context for a symbol/position. Requested sections are rendered in canonical order: signature, documentation, source, callers, tests, callees, references, implementations. Header is `<symbol> [<KIND>] path:line:col` (resolved definition; ambiguity/not-found handling identical to other target tools). Callers shows PRODUCTION callers only; tests shows test callers grouped by test file with test function names; references shows group counts only; source is a bounded excerpt; implementations shows counts + first few. Budget policy: deterministic water-filling fair share across sections, header+signature prioritized, and a `continuation:` section names every clipped/omitted requested section with counts and the follow-up tool (source→symbol_source, references→references, callers/tests→callers, callees→callees, implementations→implementations). Clipping sets `truncated: true`. context is NOT cursor-paged: continuations go through the specialized paginated tools. Read-only, shaped text.",
+      "description": "Composite one-call semantic context for a symbol/position. Requested sections are rendered in canonical order: signature, documentation, source, callers, tests, callees, references, implementations. Header is `<symbol> [<KIND>] path:line:col` (resolved definition; ambiguity/not-found handling identical to other target tools). Callers shows PRODUCTION callers only; tests shows test callers grouped by test file with test function names; references shows group counts only; source is a bounded excerpt; implementations shows counts + first few. Budget policy: deterministic water-filling fair share across sections, header+signature prioritized, and a `continuation:` section names only sections actually clipped (shown < available) with counts and the follow-up tool (source→symbol_source, references→references, callers/tests→callers, callees→callees, implementations→implementations). Clipping sets `truncated: true`; references are counts-only and zero-item or fully shown implementations never emit a continuation. For type-like targets, empty call-hierarchy sections note that call hierarchy tracks function calls only and point to references/implementations. context is NOT cursor-paged: continuations go through the specialized paginated tools. Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "include": {
@@ -613,7 +617,7 @@
       "name": "impact"
     },
     {
-      "description": "Navigate nested Rust modules and responsibilities. Provide exactly one of crate (workspace crate name, e.g. example-crate) or path (directory or .rs file); omit both for a workspace summary (one line per crate with src path and file/line counts). depth defaults to 2, clamped [1,6], and controls directory levels shown. Walks .rs files (skipping target/), summarizes each file with line count and top-level symbols/impl method counts from the in-process ast-grep outline, and marks test files/modules [tests]. Read-only, shaped text with cursor pagination.",
+      "description": "Navigate nested Rust modules and responsibilities. Provide exactly one of crate (workspace crate name, e.g. example-crate) or path (directory or .rs file); omit both for a workspace summary (one line per crate with src path and file/line counts). depth defaults to 2, clamped [1,6], and controls directory levels shown. Walks .rs files (skipping target/), summarizes each file with line count and top-level symbols/impl method counts from the in-process ast-grep outline, and marks test files/modules [tests]. The root crate/path line is a non-counted header; when source contains macro_rules!, a non-counted footer note discloses that generated items may be omitted. Read-only, shaped text with cursor pagination.",
       "inputSchema": {
         "properties": {
           "crate": {
@@ -642,7 +646,7 @@
       "name": "module_tree"
     },
     {
-      "description": "Workspace crate dependencies and reverse dependencies from cargo_metadata's typed Resolve graph (no `cargo tree` text parsing). With no crate: workspace summary, one line per crate with internal/external counts and internal dependency names. With crate: BFS over workspace-internal dependency edges up to depth (default 1, clamped [1,4]); external dependencies are summarized as `external: N`; reverse=true walks which workspace crates depend on it. Edges are sorted and shown as `dependent -> dependency`. Read-only, shaped text with cursor pagination.",
+      "description": "Workspace crate dependencies and reverse dependencies from cargo_metadata's typed Resolve graph (no `cargo tree` text parsing). With no crate: workspace summary, one line per crate with internal/external counts and internal dependency names. With crate: BFS over workspace-internal dependency edges up to depth (default 1, clamped [1,4]); external dependencies are summarized in a non-counted header as `external: N (name, name, ...)`; reverse=true walks which workspace crates depend on it. Edges are sorted and shown as `dependent -> dependency`; only edge lines are counted in total/cursor pages. Unknown arguments (including path; use crate) are rejected with INVALID_ARGS. Read-only, shaped text with cursor pagination.",
       "inputSchema": {
         "properties": {
           "crate": {
@@ -672,7 +676,7 @@
       "name": "dependencies"
     },
     {
-      "description": "Changed symbols and affected callers before committing. Runs `git diff -U0 <base> -- '*.rs'` in the workspace root (base default HEAD; optional comma-separated `paths` prefix filter), maps changed line ranges to enclosing symbols via the in-process outline, and for each changed symbol reports `path:line-range Name [KIND]` plus direct caller counts (production/tests) and up to 5 listed callers. Untracked .rs files are marked [untracked]. Empty diff returns a clear `no changes` message; non-git repos return a structured error. Depth is not an argument; read-only, shaped text with cursor pagination.",
+      "description": "Changed symbols and affected callers before committing. Runs `git diff -U0 <base> -- '*.rs'` in the workspace root (base default HEAD; optional comma-separated `paths` prefix filter), maps changed line ranges to enclosing symbols via the in-process outline, and for each changed symbol reports `path:line-range Name [KIND]` plus direct caller counts (production/tests) and up to 5 listed callers. Untracked .rs files are marked [untracked]. Empty diff returns a clear `no changes` message; non-git repos return a structured error. Results are cached per root/base/path filters/git-state signature (HEAD + diff + untracked content; 60s TTL, bounded) so cursor pages reuse entries without stale results. Unknown arguments such as `path` are rejected (use `paths`). Depth is not an argument; read-only, shaped text with cursor pagination.",
       "inputSchema": {
         "properties": {
           "base": {
@@ -740,7 +744,7 @@
       "name": "text_search"
     },
     {
-      "description": "Changed symbols since a git revision (base default HEAD, same as diff_context). Reuses diff_context hunk→symbol mapping and returns changed symbols grouped by file with production/test caller counts; optional comma-separated `paths` prefix filter and cursor pagination. Read-only, shaped text.",
+      "description": "Changed symbols since a git revision (base default HEAD, same as diff_context). Reuses diff_context hunk→symbol mapping and the bounded git-state-keyed cache and returns changed symbols grouped by file with production/test caller counts; optional comma-separated `paths` prefix filter and cursor pagination. Unknown arguments such as `path` are rejected (use `paths`). Read-only, shaped text.",
       "inputSchema": {
         "properties": {
           "base": {

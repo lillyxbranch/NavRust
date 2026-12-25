@@ -1,4 +1,5 @@
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use std::collections::HashSet;
 
 /// Extract fenced code blocks from hover markdown using pulldown-cmark.
 /// Indented code blocks are ignored (the previous scanner only tracked ``` fences).
@@ -22,24 +23,30 @@ pub(crate) fn markdown_fenced_blocks(markdown: &str) -> Vec<Vec<String>> {
     blocks
 }
 
+fn is_bare_label_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.contains(char::is_whitespace) || t.contains('(') || t.contains('<') || t.contains(';') {
+        return false;
+    }
+    t.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '#'))
+}
+
 pub fn extract_hover_signature(hover: &str) -> Vec<String> {
     let blocks = markdown_fenced_blocks(hover);
     let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for b in blocks {
-        let trimmed = b.join("\n");
-        let trimmed = trimmed.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !trimmed.contains(char::is_whitespace)
-            && trimmed.contains("::")
-            && !trimmed.contains('(')
-            && !trimmed.contains('<')
-        {
-            continue;
-        }
-        for l in b {
-            out.push(l);
+        for line in b {
+            if is_bare_label_line(&line) {
+                continue;
+            }
+            if seen.insert(line.clone()) {
+                out.push(line);
+            }
         }
     }
     if !out.is_empty() {
@@ -83,6 +90,19 @@ mod tests {
         assert_eq!(
             extract_hover_signature(no_fence),
             vec!["first line", "code", "without fences"]
+        );
+    }
+
+    #[test]
+    fn hover_signature_drops_module_labels_and_duplicates() {
+        let hover = "\n```rust\nfinancial_reference\nfn charge_ppb(base: Minor, ppb: i64) -> Minor\n```\n\n```rust\ngreencurve_cli\n```\n\n```rust\npub struct Open\npub struct Open\n```\n\n```rust\nexample_crate::widget::Widget\n```\n";
+        let sig = extract_hover_signature(hover);
+        assert_eq!(
+            sig,
+            vec![
+                "fn charge_ppb(base: Minor, ppb: i64) -> Minor",
+                "pub struct Open"
+            ]
         );
     }
 }
