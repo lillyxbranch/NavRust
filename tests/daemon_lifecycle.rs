@@ -91,19 +91,26 @@ impl Scratch {
 }
 
 struct KillGuard(PathBuf);
+
+fn stop_pid(pid: u32) {
+    let _ = send_sigterm(pid);
+    for _ in 0..50 {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        if let Ok(text) = std::fs::read_to_string(&self.0) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                let _ = send_sigterm(pid);
-                for _ in 0..50 {
-                    if !Path::new(&format!("/proc/{pid}")).exists() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
+        let Ok(text) = std::fs::read_to_string(&self.0) else {
+            return;
+        };
+        let Ok(pid) = text.trim().parse::<u32>() else {
+            return;
+        };
+        stop_pid(pid);
     }
 }
 
@@ -125,11 +132,44 @@ fn wait_proc_gone(pid: u32) -> bool {
     false
 }
 
-#[test]
-fn serve_detach_status_stop_roundtrip() {
-    let s = Scratch::new();
-    let _guard = KillGuard(s.pid_path.clone());
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    reader: BufReader<std::process::ChildStdout>,
+}
 
+fn spawn_mcp_session(s: &Scratch) -> McpSession {
+    let mut child = s
+        .mcp(None)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    McpSession {
+        child,
+        stdin,
+        reader: BufReader::new(stdout),
+    }
+}
+
+fn read_json_line(reader: &mut BufReader<std::process::ChildStdout>) -> Value {
+    let mut line = String::new();
+    assert!(reader.read_line(&mut line).unwrap() > 0);
+    serde_json::from_str(line.trim()).unwrap()
+}
+
+fn read_pid(s: &Scratch) -> u32 {
+    std::fs::read_to_string(&s.pid_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn assert_serve_detach_started(s: &Scratch) -> u32 {
     let out = s.run(&["serve", "--detach"]);
     assert_eq!(
         out.status.code(),
@@ -156,12 +196,10 @@ fn serve_detach_status_stop_roundtrip() {
     assert!(s.socket.exists());
     assert!(s.pid_path.exists());
     assert!(s.log_path.exists());
-    let pid: u32 = std::fs::read_to_string(&s.pid_path)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    read_pid(s)
+}
 
+fn assert_daemon_status_running(s: &Scratch, pid: u32) {
     let status = s.run(&["daemon", "status"]);
     assert_eq!(status.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&status.stdout);
@@ -175,7 +213,14 @@ fn serve_detach_status_stop_roundtrip() {
         stdout.contains(&format!("log: {}", s.log_path.display())),
         "{stdout}"
     );
+}
 
+#[test]
+fn serve_detach_status_stop_roundtrip() {
+    let s = Scratch::new();
+    let _guard = KillGuard(s.pid_path.clone());
+    let pid = assert_serve_detach_started(&s);
+    assert_daemon_status_running(&s, pid);
     let stop = s.run(&["daemon", "stop"]);
     assert_eq!(stop.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&stop.stdout).contains("daemon stopped"));
@@ -183,7 +228,6 @@ fn serve_detach_status_stop_roundtrip() {
     assert!(!s.pid_path.exists());
     assert!(wait_proc_gone(pid));
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
-
     // Stopping when nothing is running reports not running.
     let stop_again = s.run(&["daemon", "stop"]);
     assert_eq!(stop_again.status.code(), Some(1));
@@ -237,34 +281,19 @@ fn daemon_start_status_stop_roundtrip() {
 fn mcp_auto_starts_daemon_once_for_parallel_calls_and_succeeds() {
     let s = Scratch::new();
     let _guard = KillGuard(s.pid_path.clone());
-
-    let mut child = s
-        .mcp(None)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
-
+    let mut session = spawn_mcp_session(&s);
     let req1 = tool_call(1, "text_search", json!({"query": "needle"}));
     let req2 = tool_call(2, "text_search", json!({"query": "needle"}));
-    writeln!(stdin, "{}", req1).unwrap();
-    writeln!(stdin, "{}", req2).unwrap();
-    stdin.flush().unwrap();
-
+    writeln!(session.stdin, "{}", req1).unwrap();
+    writeln!(session.stdin, "{}", req2).unwrap();
+    session.stdin.flush().unwrap();
     let mut responses = Vec::new();
     for _ in 0..2 {
-        let mut line = String::new();
-        assert!(reader.read_line(&mut line).unwrap() > 0);
-        responses.push(serde_json::from_str::<Value>(line.trim()).unwrap());
+        responses.push(read_json_line(&mut session.reader));
     }
-    drop(stdin);
-    let status = child.wait().unwrap();
+    drop(session.stdin);
+    let status = session.child.wait().unwrap();
     assert!(status.success(), "{status}");
-
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(responses[1]["id"], 2);
     for resp in &responses {
@@ -281,7 +310,6 @@ fn mcp_auto_starts_daemon_once_for_parallel_calls_and_succeeds() {
         "parallel calls must spawn at most one daemon: {log}"
     );
     assert!(s.socket.exists());
-
     let stop = s.run(&["daemon", "stop"]);
     assert_eq!(stop.status.code(), Some(0));
     assert!(!s.socket.exists());
@@ -291,37 +319,18 @@ fn mcp_auto_starts_daemon_once_for_parallel_calls_and_succeeds() {
 fn mcp_auto_started_daemon_is_reaped_while_mcp_stays_alive() {
     let s = Scratch::new();
     let _guard = KillGuard(s.pid_path.clone());
-
-    let mut child = s
-        .mcp(None)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
-
+    let mut session = spawn_mcp_session(&s);
     writeln!(
-        stdin,
+        session.stdin,
         "{}",
         tool_call(1, "text_search", json!({"query": "needle"}))
     )
     .unwrap();
-    stdin.flush().unwrap();
-    let mut line = String::new();
-    assert!(reader.read_line(&mut line).unwrap() > 0);
-    let resp: Value = serde_json::from_str(line.trim()).unwrap();
+    session.stdin.flush().unwrap();
+    let resp = read_json_line(&mut session.reader);
     assert_eq!(resp["result"]["isError"], false, "{resp}");
-
-    let pid: u32 = std::fs::read_to_string(&s.pid_path)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = read_pid(&s);
     assert!(Path::new(&format!("/proc/{pid}")).exists());
-
     let stop = s.run(&["daemon", "stop"]);
     assert_eq!(
         stop.status.code(),
@@ -330,7 +339,6 @@ fn mcp_auto_started_daemon_is_reaped_while_mcp_stays_alive() {
         String::from_utf8_lossy(&stop.stdout),
         String::from_utf8_lossy(&stop.stderr)
     );
-
     // The MCP frontend is still alive; the reaper thread must reap the daemon
     // so /proc/<pid> disappears instead of remaining as a zombie.
     assert!(
@@ -338,9 +346,8 @@ fn mcp_auto_started_daemon_is_reaped_while_mcp_stays_alive() {
         "daemon pid {pid} remained after stop while MCP was alive"
     );
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
-
-    drop(stdin);
-    let status = child.wait().unwrap();
+    drop(session.stdin);
+    let status = session.child.wait().unwrap();
     assert!(status.success(), "{status}");
 }
 

@@ -9,10 +9,10 @@ use navrust::core::*;
 use navrust::mcp::*;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread::JoinHandle;
 
 fn result_of(resp: &Value) -> &Value {
@@ -20,12 +20,8 @@ fn result_of(resp: &Value) -> &Value {
         .unwrap_or_else(|| panic!("expected result, got {resp}"))
 }
 
-#[test]
-fn binary_stdio_rejects_legacy_and_invalid_json_but_serves_discover() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let bin = env!("CARGO_BIN_EXE_navrust");
-    let mut child = Command::new(bin)
+fn spawn_mcp(root: &Path) -> (Child, ChildStdin, BufReader<ChildStdout>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_navrust"))
         .arg("mcp")
         .env("NAVRUST_ROOT", root)
         .env("NAVRUST_AUTO_START", "0")
@@ -35,9 +31,16 @@ fn binary_stdio_rejects_legacy_and_invalid_json_but_serves_discover() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
+    (child, stdin, BufReader::new(stdout))
+}
+
+#[test]
+fn binary_stdio_rejects_legacy_and_invalid_json_but_serves_discover() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut child, mut stdin, mut reader) = spawn_mcp(root);
 
     writeln!(stdin, "not json").unwrap();
     writeln!(
@@ -136,20 +139,7 @@ fn binary_stdio_proxies_tools_call_to_fake_daemon_without_session_fields() {
     let _ = std::fs::remove_file(&socket);
     let (daemon, recorded) = spawn_fake_daemon(socket.clone(), 3);
 
-    let bin = env!("CARGO_BIN_EXE_navrust");
-    let mut child = Command::new(bin)
-        .arg("mcp")
-        .env("NAVRUST_ROOT", root)
-        .env("NAVRUST_AUTO_START", "0")
-        .env_remove("NAVRUST_SOCKET")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
+    let (mut child, mut stdin, mut reader) = spawn_mcp(root);
 
     let requests = [call_request(1), call_request(2), call_request(3)];
     let mut responses = Vec::new();
@@ -192,6 +182,41 @@ fn binary_stdio_proxies_tools_call_to_fake_daemon_without_session_fields() {
     let _ = std::fs::remove_file(&socket);
 }
 
+fn handle_concurrent_stream(stream: UnixStream, barrier: Arc<Barrier>) {
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    let hs = read_handshake(&mut reader);
+    write_handshake_ok(&mut writer, &hs);
+    let mut line = String::new();
+    assert!(reader.read_line(&mut line).unwrap() > 0);
+    let req: Value = serde_json::from_str(line.trim()).unwrap();
+    let query = req["args"]["query"].as_str().unwrap().to_string();
+    // Both requests must be in flight before either is answered.
+    barrier.wait();
+    if query == "first" {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let resp = json!({"id": req["id"], "ok": true, "text": format!("RESP_{query}")});
+    writeln!(writer, "{}", resp).unwrap();
+    writer.flush().unwrap();
+}
+
+fn run_concurrent_server(listener: UnixListener, barrier: Arc<Barrier>) {
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let (stream, _) = listener.accept().unwrap();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            handle_concurrent_stream(stream, barrier)
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
 #[test]
 fn binary_stdio_processes_tools_calls_concurrently_in_order() {
     let dir = tempfile::tempdir().unwrap();
@@ -199,56 +224,9 @@ fn binary_stdio_processes_tools_calls_concurrently_in_order() {
     let socket = socket_path_with_env(&canonical(root), None);
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let server = std::thread::spawn(move || {
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let (stream, _) = listener.accept().unwrap();
-            let barrier = barrier.clone();
-            handles.push(std::thread::spawn(move || {
-                let mut writer = stream.try_clone().unwrap();
-                let mut reader = BufReader::new(stream);
-                let hs = read_handshake(&mut reader);
-                write_handshake_ok(&mut writer, &hs);
-                let mut line = String::new();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                let req: Value = serde_json::from_str(line.trim()).unwrap();
-                let query = req["args"]["query"].as_str().unwrap().to_string();
-                // Both requests must be in flight before either is answered.
-                barrier.wait();
-                if query == "first" {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                } else {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                let resp = json!({
-                    "id": req["id"],
-                    "ok": true,
-                    "text": format!("RESP_{query}")
-                });
-                writeln!(writer, "{}", resp).unwrap();
-                writer.flush().unwrap();
-            }));
-        }
-        for h in handles {
-            h.join().unwrap();
-        }
-    });
-
-    let bin = env!("CARGO_BIN_EXE_navrust");
-    let mut child = Command::new(bin)
-        .arg("mcp")
-        .env("NAVRUST_ROOT", root)
-        .env("NAVRUST_AUTO_START", "0")
-        .env_remove("NAVRUST_SOCKET")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
+    let barrier = Arc::new(Barrier::new(2));
+    let server = std::thread::spawn(move || run_concurrent_server(listener, barrier));
+    let (mut child, mut stdin, mut reader) = spawn_mcp(root);
     let req = |id: i64, query: &str| {
         request(
             id,
@@ -263,7 +241,6 @@ fn binary_stdio_processes_tools_calls_concurrently_in_order() {
     writeln!(stdin, "{}", req(1, "first")).unwrap();
     writeln!(stdin, "{}", req(2, "second")).unwrap();
     stdin.flush().unwrap();
-
     let mut responses = Vec::new();
     for _ in 0..2 {
         let mut line = String::new();
@@ -274,7 +251,6 @@ fn binary_stdio_processes_tools_calls_concurrently_in_order() {
     let status = child.wait().unwrap();
     assert!(status.success(), "{status}");
     server.join().unwrap();
-
     // Responses stay in request order even when the second finishes first.
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(responses[0]["result"]["content"][0]["text"], "RESP_first");

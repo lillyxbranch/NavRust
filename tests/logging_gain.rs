@@ -95,28 +95,9 @@ fn logging_dir_config_is_used_by_daemon() {
     assert!(log_path_for_config(&fx.root_c, &fx.config).is_file());
 }
 
-#[test]
-fn gain_binary_reads_logs_and_reports_metrics_and_rejects_session() {
-    let fx = log_fixture();
-    append_sample_log(&fx);
-    let bin = env!("CARGO_BIN_EXE_navrust");
-    let output = Command::new(bin)
-        .args(["gain", "--format", "json"])
-        .current_dir(&fx.root_c)
-        .env("NAVRUST_CONFIG", &fx.cfg_path)
-        .env("NAVRUST_ROOT", &fx.root_c)
-        .env_remove("NAVRUST_SOCKET")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "gain failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let got: Value = serde_json::from_slice(&output.stdout).unwrap();
+fn assert_gain_schema(got: &Value) {
     assert_eq!(got["tools"]["outline"]["calls"], 1);
     assert_eq!(got["tools"]["outline"]["returned_chars"], 42);
-    assert_eq!(got["root"], json!(fx.root_c.to_string_lossy()));
     for section in [&got["total"], &got["tools"]["outline"]] {
         for removed in [
             "session",
@@ -145,16 +126,34 @@ fn gain_binary_reads_logs_and_reports_metrics_and_rejects_session() {
             assert!(section.get(kept).is_some(), "missing {kept}: {got}");
         }
     }
+}
 
-    // --session is no longer accepted.
-    let rejected = Command::new(bin)
-        .args(["gain", "--session", "s1"])
+fn run_gain(fx: &LogFixture, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_navrust"))
+        .args(args)
         .current_dir(&fx.root_c)
         .env("NAVRUST_CONFIG", &fx.cfg_path)
         .env("NAVRUST_ROOT", &fx.root_c)
         .env_remove("NAVRUST_SOCKET")
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn gain_binary_reads_logs_and_reports_metrics_and_rejects_session() {
+    let fx = log_fixture();
+    append_sample_log(&fx);
+    let output = run_gain(&fx, &["gain", "--format", "json"]);
+    assert!(
+        output.status.success(),
+        "gain failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let got: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_gain_schema(&got);
+    assert_eq!(got["root"], json!(fx.root_c.to_string_lossy()));
+    // --session is no longer accepted.
+    let rejected = run_gain(&fx, &["gain", "--session", "s1"]);
     assert!(!rejected.status.success());
     assert_eq!(rejected.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&rejected.stderr);

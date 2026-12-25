@@ -7,7 +7,7 @@ mod common;
 use common::write;
 use navrust::config::*;
 use navrust::core::{root_hash, state_dir_for, TestGlobs, DEFAULT_TEST_GLOBS, MIN_MAX_CHARS};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn default_config_matches_schema_and_current_behavior() {
@@ -152,73 +152,74 @@ fn removed_session_and_delivery_sections_are_rejected() {
     }
 }
 
+const VALIDATION_ERROR_CASES: &[(&str, &str, &str)] = &[
+    ("bad version", "version = 2\n", "version"),
+    (
+        "missing version",
+        "[budgets]\nmax_chars = 8000\n",
+        "version",
+    ),
+    (
+        "max_chars zero",
+        "version = 1\n[budgets]\nmax_chars = 0\n",
+        "budgets.max_chars",
+    ),
+    (
+        "cap below default",
+        "version = 1\n[budgets]\nmax_chars = 9000\nmax_chars_cap = 8000\n",
+        "budgets.max_chars_cap",
+    ),
+    (
+        "depth low",
+        "version = 1\n[outline]\ndepth = 0\n",
+        "outline.depth",
+    ),
+    (
+        "depth high",
+        "version = 1\n[outline]\ndepth = 4\n",
+        "outline.depth",
+    ),
+    (
+        "visibility",
+        "version = 1\n[outline]\nvisibility = \"internal\"\n",
+        "outline.visibility",
+    ),
+    (
+        "empty globs",
+        "version = 1\n[grouping]\ntest_globs = []\n",
+        "grouping.test_globs",
+    ),
+    (
+        "empty glob entry",
+        "version = 1\n[grouping]\ntest_globs = [\"\"]\n",
+        "grouping.test_globs[0]",
+    ),
+    (
+        "invalid glob",
+        "version = 1\n[grouping]\ntest_globs = [\"[\"]\n",
+        "grouping.test_globs[0]",
+    ),
+    (
+        "unknown disabled tool",
+        "version = 1\n[tools]\ndisabled = [\"not_a_tool\"]\n",
+        "tools.disabled",
+    ),
+    (
+        "empty logging dir",
+        "version = 1\n[logging]\ndir = \"\"\n",
+        "logging.dir",
+    ),
+    (
+        "negative retention",
+        "version = 1\n[logging]\nretention_days = -1\n",
+        "logging.retention_days",
+    ),
+];
+
 #[test]
 fn validation_errors_name_key_and_path() {
     let path = Path::new("/tmp/fixture/navrust.toml");
-    let cases: Vec<(&str, &str, &str)> = vec![
-        ("bad version", "version = 2\n", "version"),
-        (
-            "missing version",
-            "[budgets]\nmax_chars = 8000\n",
-            "version",
-        ),
-        (
-            "max_chars zero",
-            "version = 1\n[budgets]\nmax_chars = 0\n",
-            "budgets.max_chars",
-        ),
-        (
-            "cap below default",
-            "version = 1\n[budgets]\nmax_chars = 9000\nmax_chars_cap = 8000\n",
-            "budgets.max_chars_cap",
-        ),
-        (
-            "depth low",
-            "version = 1\n[outline]\ndepth = 0\n",
-            "outline.depth",
-        ),
-        (
-            "depth high",
-            "version = 1\n[outline]\ndepth = 4\n",
-            "outline.depth",
-        ),
-        (
-            "visibility",
-            "version = 1\n[outline]\nvisibility = \"internal\"\n",
-            "outline.visibility",
-        ),
-        (
-            "empty globs",
-            "version = 1\n[grouping]\ntest_globs = []\n",
-            "grouping.test_globs",
-        ),
-        (
-            "empty glob entry",
-            "version = 1\n[grouping]\ntest_globs = [\"\"]\n",
-            "grouping.test_globs[0]",
-        ),
-        (
-            "invalid glob",
-            "version = 1\n[grouping]\ntest_globs = [\"[\"]\n",
-            "grouping.test_globs[0]",
-        ),
-        (
-            "unknown disabled tool",
-            "version = 1\n[tools]\ndisabled = [\"not_a_tool\"]\n",
-            "tools.disabled",
-        ),
-        (
-            "empty logging dir",
-            "version = 1\n[logging]\ndir = \"\"\n",
-            "logging.dir",
-        ),
-        (
-            "negative retention",
-            "version = 1\n[logging]\nretention_days = -1\n",
-            "logging.retention_days",
-        ),
-    ];
-    for (label, text, key) in cases {
+    for (label, text, key) in VALIDATION_ERROR_CASES {
         let err = parse_config_text(text, path).unwrap_err();
         assert!(
             err.message.contains("/tmp/fixture/navrust.toml"),
@@ -309,9 +310,7 @@ fn config_discovery_uses_provided_workspace_root() {
     assert_eq!(loaded.config.budgets.max_chars, 1111);
 }
 
-#[test]
-fn discovery_walks_cwd_up_to_workspace_root() {
-    // Temp Cargo workspace so cargo metadata resolves its workspace root.
+fn create_discovery_workspace() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let outer_tmp = tempfile::tempdir().unwrap();
     let outer = outer_tmp.path().to_path_buf();
     let ws = outer.join("ws");
@@ -328,64 +327,70 @@ fn discovery_walks_cwd_up_to_workspace_root() {
     write(&ws, "crates/app/src/lib.rs", "pub fn f() {}\n");
     write(&ws, "crates/app/src/deep/mod.rs", "pub fn deep() {}\n");
     let cwd = ws.join("crates/app/src/deep");
-    let ws_str = ws.to_string_lossy().to_string();
+    (outer_tmp, outer, ws, cwd)
+}
 
-    // No config anywhere -> defaults.
-    let loaded = LoadedConfig::load_from(&cwd, None, None).unwrap();
+fn assert_workspace_root_config(ws: &Path, cwd: &Path) {
+    let loaded = LoadedConfig::load_from(cwd, None, None).unwrap();
     assert_eq!(loaded.config, NavConfig::default());
     assert!(loaded.path.is_none());
-
-    // Config at workspace root is found from a nested cwd without env.
     write(
-        &ws,
+        ws,
         "navrust.toml",
         "version = 1\n[budgets]\nmax_chars = 6000\n",
     );
-    let loaded = LoadedConfig::load_from(&cwd, None, None).unwrap();
+    let loaded = LoadedConfig::load_from(cwd, None, None).unwrap();
     assert_eq!(loaded.config.budgets.max_chars, 6000);
     assert_eq!(
         loaded.path.as_deref(),
         Some(ws.join("navrust.toml").as_path())
     );
+}
 
-    // First file walking up from cwd wins (subdir beats workspace root).
+fn assert_subdir_beats_workspace_root(ws: &Path, cwd: &Path) {
     write(
-        &ws,
+        ws,
         "crates/app/src/navrust.toml",
         "version = 1\n[budgets]\nmax_chars = 4000\n",
     );
-    let loaded = LoadedConfig::load_from(&cwd, None, None).unwrap();
+    let loaded = LoadedConfig::load_from(cwd, None, None).unwrap();
     assert_eq!(loaded.config.budgets.max_chars, 4000);
     assert_eq!(
         loaded.path.as_deref(),
         Some(ws.join("crates/app/src/navrust.toml").as_path())
     );
+}
 
-    // Config above the workspace root is never used.
+fn assert_parent_config_ignored_and_root_bounds(outer: &Path, ws: &Path, cwd: &Path) {
     std::fs::remove_file(ws.join("crates/app/src/navrust.toml")).unwrap();
     std::fs::remove_file(ws.join("navrust.toml")).unwrap();
     write(
-        &outer,
+        outer,
         "navrust.toml",
         "version = 1\n[budgets]\nmax_chars = 3000\n",
     );
-    // Without NAVRUST_ROOT this relies on cargo metadata resolving `ws`;
-    // the config above the workspace root must not be picked up.
-    let loaded = LoadedConfig::load_from(&cwd, None, None).unwrap();
+    let loaded = LoadedConfig::load_from(cwd, None, None).unwrap();
     assert_eq!(loaded.config, NavConfig::default());
     assert!(loaded.path.is_none());
-    let loaded = LoadedConfig::load_from(&cwd, None, Some(&ws_str)).unwrap();
+    let ws_str = ws.to_string_lossy().to_string();
+    let loaded = LoadedConfig::load_from(cwd, None, Some(&ws_str)).unwrap();
     assert_eq!(loaded.config, NavConfig::default());
     assert!(loaded.path.is_none());
-
-    // NAVRUST_ROOT bounds discovery even without cargo metadata.
     write(
-        &ws,
+        ws,
         "navrust.toml",
         "version = 1\n[budgets]\nmax_chars = 5500\n",
     );
-    let loaded = LoadedConfig::load_from(&cwd, None, Some(&ws_str)).unwrap();
+    let loaded = LoadedConfig::load_from(cwd, None, Some(&ws_str)).unwrap();
     assert_eq!(loaded.config.budgets.max_chars, 5500);
+}
+
+#[test]
+fn discovery_walks_cwd_up_to_workspace_root() {
+    let (_outer_tmp, outer, ws, cwd) = create_discovery_workspace();
+    assert_workspace_root_config(&ws, &cwd);
+    assert_subdir_beats_workspace_root(&ws, &cwd);
+    assert_parent_config_ignored_and_root_bounds(&outer, &ws, &cwd);
 }
 
 #[test]

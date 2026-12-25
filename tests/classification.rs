@@ -85,9 +85,7 @@ fn helper_only_in_tests() {}"#;
     assert!(!ranges.iter().any(|r| r.contains(1)), "{:?}", ranges);
 }
 
-#[test]
-fn cfg_test_inside_strings_and_comments_is_not_detected() {
-    let source = r##"pub fn real() {}
+const CFG_IN_STRINGS_COMMENTS_SOURCE: &str = r##"pub fn real() {}
 
 const IN_STRING: &str = "
 #[cfg(test)]
@@ -115,6 +113,10 @@ fn after_comment_between() {}
 
 #[cfg(test)] mod inline_tests {}
 "##;
+
+#[test]
+fn cfg_test_inside_strings_and_comments_is_not_detected() {
+    let source = CFG_IN_STRINGS_COMMENTS_SOURCE;
     let line_of = |needle: &str| source.lines().position(|l| l.contains(needle)).unwrap();
     let cfg = cfg_test_decl_lines(source);
     for fake in [

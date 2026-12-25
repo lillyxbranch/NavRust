@@ -17,6 +17,10 @@ fn loaded(config: NavConfig, path: Option<PathBuf>) -> LoadedConfig {
     LoadedConfig { config, path }
 }
 
+async fn outline_text(state: &BackendState, args: Value) -> String {
+    execute_tool(state, "outline", &args).await.unwrap().text
+}
+
 #[tokio::test]
 async fn repeated_tool_calls_always_return_fresh_content() {
     let root_tmp = tempfile::tempdir().unwrap();
@@ -32,6 +36,46 @@ async fn repeated_tool_calls_always_return_fresh_content() {
     assert_eq!(second.text, first.text);
     assert!(!second.truncated);
     assert_eq!(second.raw_chars, first.raw_chars);
+}
+
+fn assert_tools_list_hides_disabled(resp: &Value) {
+    let names: Vec<&str> = resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 13, "{names:?}");
+    assert!(!names.contains(&"impact"));
+    assert!(!names.contains(&"diff_context"));
+    assert!(names.contains(&"outline"));
+}
+
+fn assert_disabled_call_rejected(resp: &Value, cfg_path: &std::path::Path) {
+    let result = &resp["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["isError"], true);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let err: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(err["error"]["code"], CODE_TOOL_DISABLED);
+    let msg = err["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("impact"), "{msg}");
+    assert!(msg.contains("disabled in navrust.toml"), "{msg}");
+    let hint = err["error"]["hint"].as_str().unwrap();
+    assert!(hint.contains(cfg_path.to_string_lossy().as_ref()), "{hint}");
+}
+
+async fn assert_daemon_rejects_disabled(root: PathBuf, config: NavConfig, cfg_path: PathBuf) {
+    let state = BackendState::with_config(root, Arc::new(config), Some(cfg_path)).unwrap();
+    let (err, raw) = match execute_tool(&state, "impact", &json!({"target": {"symbol": "x"}})).await
+    {
+        Ok(_) => panic!("expected disabled tool error"),
+        Err(e) => e,
+    };
+    assert_eq!(raw, 0);
+    assert_eq!(err.code, CODE_TOOL_DISABLED);
+    assert!(err.message.contains("impact"));
+    assert!(err.message.contains("disabled in navrust.toml"));
 }
 
 #[tokio::test]
@@ -60,16 +104,7 @@ async fn disabled_tool_hidden_from_tools_list_and_rejected() {
         &mut call,
     )
     .unwrap();
-    let names: Vec<&str> = resp["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names.len(), 13, "{names:?}");
-    assert!(!names.contains(&"impact"));
-    assert!(!names.contains(&"diff_context"));
-    assert!(names.contains(&"outline"));
+    assert_tools_list_hides_disabled(&resp);
 
     let resp = handle_request_with_config(
         &request(
@@ -86,46 +121,27 @@ async fn disabled_tool_hidden_from_tools_list_and_rejected() {
     )
     .unwrap();
     assert!(!called);
-    let result = &resp["result"];
-    assert_eq!(result["resultType"], "complete");
-    assert_eq!(result["isError"], true);
-    let text = result["content"][0]["text"].as_str().unwrap();
-    let err: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(err["error"]["code"], CODE_TOOL_DISABLED);
-    let msg = err["error"]["message"].as_str().unwrap();
-    assert!(msg.contains("impact"), "{msg}");
-    assert!(msg.contains("disabled in navrust.toml"), "{msg}");
-    let hint = err["error"]["hint"].as_str().unwrap();
-    assert!(hint.contains(cfg_path.to_string_lossy().as_ref()), "{hint}");
+    assert_disabled_call_rejected(&resp, &cfg_path);
+    assert_daemon_rejects_disabled(root, config, cfg_path).await;
+}
 
-    // Daemon/core path rejects disabled tools too (e.g. `navrust call impact`).
-    let state = BackendState::with_config(root, Arc::new(config), Some(cfg_path)).unwrap();
-    let (err, raw) = match execute_tool(&state, "impact", &json!({"target": {"symbol": "x"}})).await
-    {
-        Ok(_) => panic!("expected disabled tool error"),
-        Err(e) => e,
-    };
-    assert_eq!(raw, 0);
-    assert_eq!(err.code, CODE_TOOL_DISABLED);
-    assert!(err.message.contains("impact"));
-    assert!(err.message.contains("disabled in navrust.toml"));
+fn many_function_source() -> String {
+    (0..300)
+        .map(|i| format!("pub fn f{i}() {{}}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
 
 #[tokio::test]
 async fn custom_max_chars_default_and_cap_apply_to_shaped_output() {
     let root_tmp = tempfile::tempdir().unwrap();
     let root = root_tmp.path().to_path_buf();
-    let source = (0..300)
-        .map(|i| format!("pub fn f{i}() {{}}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    write(&root, "src/lib.rs", &source);
+    write(&root, "src/lib.rs", &many_function_source());
     let mut config = NavConfig::default();
     config.budgets.max_chars = 1500;
     config.budgets.max_chars_cap = 2500;
     let state = BackendState::with_config(root, Arc::new(config), None).unwrap();
-
     assert_eq!(state.parse_max_chars(&json!({})).unwrap(), 1500);
     assert_eq!(
         state.parse_max_chars(&json!({"max_chars": 5})).unwrap(),
@@ -141,7 +157,6 @@ async fn custom_max_chars_default_and_cap_apply_to_shaped_output() {
         state.parse_max_chars(&json!({"max_chars": 2000})).unwrap(),
         2000
     );
-
     let out_default = execute_tool(&state, "outline", &json!({"path": "src/lib.rs"}))
         .await
         .unwrap();
@@ -149,7 +164,6 @@ async fn custom_max_chars_default_and_cap_apply_to_shaped_output() {
     assert!(n_default <= 1500, "default outline chars {n_default}");
     assert!(out_default.text.contains("truncated: true"));
     assert!(out_default.text.contains("cursor: "));
-
     let out_cap = execute_tool(
         &state,
         "outline",
@@ -165,20 +179,18 @@ async fn custom_max_chars_default_and_cap_apply_to_shaped_output() {
     );
 }
 
+const OUTLINE_DEFAULTS_SOURCE: &str = "use std::fmt;\n\
+pub struct PublicThing { pub x: i64 }\n\
+struct PrivateThing;\n\
+pub fn public_fn() {}\n\
+#[cfg(test)]\n\
+pub mod tests { pub fn t() {} }\n";
+
 #[tokio::test]
 async fn outline_config_defaults_apply_when_args_omit() {
     let root_tmp = tempfile::tempdir().unwrap();
     let root = root_tmp.path().to_path_buf();
-    write(
-        &root,
-        "src/lib.rs",
-        "use std::fmt;\n\
-         pub struct PublicThing { pub x: i64 }\n\
-         struct PrivateThing;\n\
-         pub fn public_fn() {}\n\
-         #[cfg(test)]\n\
-         pub mod tests { pub fn t() {} }\n",
-    );
+    write(&root, "src/lib.rs", OUTLINE_DEFAULTS_SOURCE);
     let mut config = NavConfig::default();
     config.outline.depth = 3;
     config.outline.imports = true;
@@ -186,33 +198,22 @@ async fn outline_config_defaults_apply_when_args_omit() {
     config.outline.visibility = "public".to_string();
     let state = BackendState::with_config(root, Arc::new(config), None).unwrap();
 
-    let out = execute_tool(&state, "outline", &json!({"path": "src/lib.rs"}))
-        .await
-        .unwrap();
-    assert!(out.text.contains("PublicThing"), "{}", out.text);
-    assert!(out.text.contains("pub fn public_fn"), "{}", out.text);
-    assert!(out.text.contains("mod tests"), "{}", out.text);
-    assert!(!out.text.contains("PrivateThing"), "{}", out.text);
-
+    let text = outline_text(&state, json!({"path": "src/lib.rs"})).await;
+    assert!(text.contains("PublicThing"), "{}", text);
+    assert!(text.contains("pub fn public_fn"), "{}", text);
+    assert!(text.contains("mod tests"), "{}", text);
+    assert!(!text.contains("PrivateThing"), "{}", text);
     // Keeping depth/imports/tests defaults from config while overriding
     // visibility shows the configured imports=true and tests=true.
-    let out = execute_tool(
-        &state,
-        "outline",
-        &json!({"path": "src/lib.rs", "visibility": "all"}),
-    )
-    .await
-    .unwrap();
-    assert!(out.text.contains("use std::fmt;"), "{}", out.text);
-    assert!(out.text.contains("PrivateThing"), "{}", out.text);
-    assert!(out.text.contains("pub fn public_fn"), "{}", out.text);
-    assert!(out.text.contains("mod tests"), "{}", out.text);
-
+    let text = outline_text(&state, json!({"path": "src/lib.rs", "visibility": "all"})).await;
+    assert!(text.contains("use std::fmt;"), "{}", text);
+    assert!(text.contains("PrivateThing"), "{}", text);
+    assert!(text.contains("pub fn public_fn"), "{}", text);
+    assert!(text.contains("mod tests"), "{}", text);
     // Explicit args override every config default.
-    let out = execute_tool(
+    let text = outline_text(
         &state,
-        "outline",
-        &json!({
+        json!({
             "path": "src/lib.rs",
             "depth": 2,
             "imports": false,
@@ -220,34 +221,34 @@ async fn outline_config_defaults_apply_when_args_omit() {
             "visibility": "all"
         }),
     )
-    .await
-    .unwrap();
-    assert!(!out.text.contains("use std::fmt;"), "{}", out.text);
-    assert!(out.text.contains("PrivateThing"), "{}", out.text);
-    assert!(!out.text.contains("pub fn public_fn"), "{}", out.text);
-    assert!(!out.text.contains("mod tests"), "{}", out.text);
+    .await;
+    assert!(!text.contains("use std::fmt;"), "{}", text);
+    assert!(text.contains("PrivateThing"), "{}", text);
+    assert!(!text.contains("pub fn public_fn"), "{}", text);
+    assert!(!text.contains("mod tests"), "{}", text);
 }
+
+const DEFAULT_TEST_GLOB_CASES: &[(&str, &str)] = &[
+    ("crates/demo/src/widget/tests.rs", "tests"),
+    ("crates/sample/tests/x.rs", "tests"),
+    ("tests/top_level.rs", "tests"),
+    ("test/top_level.rs", "tests"),
+    ("crates/a/tests.rs", "tests"),
+    ("crates/a/src/test_helpers.rs", "tests"),
+    ("crates/a/src/foo_test.rs", "tests"),
+    ("crates/a/src/foo_tests.rs", "tests"),
+    ("crates/sample/src/engine.rs", "src"),
+    ("crates/bench/tests/y.rs", "tests"),
+    ("crates/bench/src/main.rs", "bench"),
+    ("crates/sample/benches/alloc.rs", "bench"),
+    ("examples/demo/main.rs", "other"),
+    ("build.rs", "other"),
+    ("src/lib.rs", "src"),
+];
 
 #[test]
 fn custom_test_globs_reclassify_paths_in_classifier() {
-    let default_cases = [
-        ("crates/demo/src/widget/tests.rs", "tests"),
-        ("crates/sample/tests/x.rs", "tests"),
-        ("tests/top_level.rs", "tests"),
-        ("test/top_level.rs", "tests"),
-        ("crates/a/tests.rs", "tests"),
-        ("crates/a/src/test_helpers.rs", "tests"),
-        ("crates/a/src/foo_test.rs", "tests"),
-        ("crates/a/src/foo_tests.rs", "tests"),
-        ("crates/sample/src/engine.rs", "src"),
-        ("crates/bench/tests/y.rs", "tests"),
-        ("crates/bench/src/main.rs", "bench"),
-        ("crates/sample/benches/alloc.rs", "bench"),
-        ("examples/demo/main.rs", "other"),
-        ("build.rs", "other"),
-        ("src/lib.rs", "src"),
-    ];
-    for (p, expected) in default_cases {
+    for &(p, expected) in DEFAULT_TEST_GLOB_CASES {
         assert_eq!(
             classify_group_with_globs(p, default_test_globs()),
             expected,
@@ -383,30 +384,30 @@ fn changes_since_maps_changed_symbol() {
     );
 }
 
-#[tokio::test]
-async fn changes_since_path_filters_validation_and_default_head() {
-    let repo_tmp = changed_git_repo();
-    let repo = repo_tmp.path();
-
-    // Path filters are applied before diff entry assembly.
-    let filtered = collect_diff_entries_local(repo, "HEAD", &["src".to_string()]).unwrap();
-    assert_eq!(filtered.len(), 1, "{:?}", filtered);
-    let none = collect_diff_entries_local(repo, "HEAD", &["other".to_string()]).unwrap();
-    assert!(none.is_empty(), "{:?}", none);
-
-    let state = BackendState::new(repo.to_path_buf()).unwrap();
-    // Invalid base/paths are rejected before any backend query.
+async fn assert_invalid_changes_since_args(state: &BackendState) {
     for args in [
         json!({"base": 7}),
         json!({"base": "   "}),
         json!({"paths": ["src"]}),
     ] {
-        let (err, _) = execute_tool(&state, "changes_since", &args)
+        let (err, _) = execute_tool(state, "changes_since", &args)
             .await
             .err()
             .expect("invalid args must fail");
         assert_eq!(err.code, CODE_INVALID_ARGS, "{args}: {err}");
     }
+}
+
+#[tokio::test]
+async fn changes_since_path_filters_validation_and_default_head() {
+    let repo_tmp = changed_git_repo();
+    let repo = repo_tmp.path();
+    let filtered = collect_diff_entries_local(repo, "HEAD", &["src".to_string()]).unwrap();
+    assert_eq!(filtered.len(), 1, "{:?}", filtered);
+    let none = collect_diff_entries_local(repo, "HEAD", &["other".to_string()]).unwrap();
+    assert!(none.is_empty(), "{:?}", none);
+    let state = BackendState::new(repo.to_path_buf()).unwrap();
+    assert_invalid_changes_since_args(&state).await;
     // A non-matching path filter reports no changes without needing RA.
     let none = execute_tool(
         &state,

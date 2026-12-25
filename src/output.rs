@@ -54,31 +54,35 @@ pub fn log_event(args: fmt::Arguments<'_>) {
     write_event_line(&mut lock, chrono::Utc::now(), args);
 }
 
+fn skip_csi(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() {
+        if (0x40..=0x7e).contains(&bytes[i]) {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_osc(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == 0x07 {
+            return Some(i + 1);
+        }
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn skip_ansi_sequence(bytes: &[u8], start: usize) -> Option<usize> {
     match *bytes.get(start + 1)? {
-        b'[' => {
-            let mut i = start + 2;
-            while i < bytes.len() {
-                if (0x40..=0x7e).contains(&bytes[i]) {
-                    return Some(i + 1);
-                }
-                i += 1;
-            }
-            None
-        }
-        b']' => {
-            let mut i = start + 2;
-            while i < bytes.len() {
-                if bytes[i] == 0x07 {
-                    return Some(i + 1);
-                }
-                if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
-                    return Some(i + 2);
-                }
-                i += 1;
-            }
-            None
-        }
+        b'[' => skip_csi(bytes, start + 2),
+        b']' => skip_osc(bytes, start + 2),
         _ => None,
     }
 }

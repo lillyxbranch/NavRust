@@ -439,18 +439,23 @@ mod tests {
     use crate::core::{CODE_AMBIGUOUS, CODE_BACKEND_FAILED, CODE_INVALID_TARGET, CODE_NOT_FOUND};
     use racli::symbol::Target as RacliTarget;
 
+    fn mk_range(line: u32) -> racli::symbol::RangeJson {
+        racli::symbol::RangeJson {
+            start: racli::symbol::PositionJson { line, character: 0 },
+            end: racli::symbol::PositionJson { line, character: 1 },
+        }
+    }
+
     fn mk_target(name: &str, kind: &str, uri: &str, line: u32) -> RacliTarget {
+        let symbol = racli::symbol::SymbolMatch {
+            name: name.into(),
+            kind: kind.into(),
+            container_name: None,
+            uri: uri.into(),
+            range: mk_range(line),
+        };
         RacliTarget {
-            symbol: Some(racli::symbol::SymbolMatch {
-                name: name.into(),
-                kind: kind.into(),
-                container_name: None,
-                uri: uri.into(),
-                range: racli::symbol::RangeJson {
-                    start: racli::symbol::PositionJson { line, character: 0 },
-                    end: racli::symbol::PositionJson { line, character: 1 },
-                },
-            }),
+            symbol: Some(symbol),
             file_path: uri.trim_start_matches("file://").to_string(),
             line,
             character: 0,
@@ -519,9 +524,7 @@ mod tests {
         assert!(qualified.hint.contains("Type::member"));
     }
 
-    #[test]
-    fn qualified_targets_require_matching_container() {
-        // (a) Widget::new selects only Widget::new among same-named constructors.
+    fn qualified_selects_matching_container() {
         let targets = vec![
             mk_container_target("new", "CONSTRUCTOR", Some("Gadget"), "file:///x/a.rs", 1),
             mk_container_target("new", "CONSTRUCTOR", Some("Widget"), "file:///x/b.rs", 2),
@@ -532,8 +535,9 @@ mod tests {
             display_name_of(kept[0].symbol.as_ref().unwrap()),
             "Widget::new"
         );
+    }
 
-        // (b) Widget::total rejects Gadget::total and reports the candidate.
+    fn qualified_rejects_wrong_container() {
         let targets = vec![mk_container_target(
             "total",
             "STRUCT",
@@ -553,8 +557,9 @@ mod tests {
         );
         assert!(err.hint.contains("container"), "{}", err.hint);
         assert!(err.hint.contains("Type::member"), "{}", err.hint);
+    }
 
-        // (c) Container-less free function is rejected for a qualified target.
+    fn qualified_rejects_containerless_function() {
         let targets = vec![mk_container_target(
             "measure_of",
             "FUNCTION",
@@ -571,8 +576,9 @@ mod tests {
             "{}",
             err.message
         );
+    }
 
-        // (d) A full path uses the last qualifier segment.
+    fn qualified_uses_last_segment_and_keeps_unqualified() {
         let targets = vec![
             mk_container_target("new", "CONSTRUCTOR", Some("Other"), "file:///x/a.rs", 1),
             mk_container_target("new", "CONSTRUCTOR", Some("Widget"), "file:///x/b.rs", 2),
@@ -583,16 +589,15 @@ mod tests {
             display_name_of(kept[0].symbol.as_ref().unwrap()),
             "Widget::new"
         );
-
-        // (e) Unqualified names are unchanged.
         let targets = vec![
             mk_container_target("new", "CONSTRUCTOR", Some("Gadget"), "file:///x/a.rs", 1),
             mk_container_target("new", "CONSTRUCTOR", Some("Widget"), "file:///x/b.rs", 2),
         ];
         let kept = filter_qualified_targets(targets, "new").unwrap();
         assert_eq!(kept.len(), 2);
+    }
 
-        // Generic container arguments are stripped before comparison.
+    fn qualified_strips_generic_arguments() {
         let targets = vec![mk_container_target(
             "new",
             "CONSTRUCTOR",
@@ -602,6 +607,15 @@ mod tests {
         )];
         let kept = filter_qualified_targets(targets, "Widget::new").unwrap();
         assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn qualified_targets_require_matching_container() {
+        qualified_selects_matching_container();
+        qualified_rejects_wrong_container();
+        qualified_rejects_containerless_function();
+        qualified_uses_last_segment_and_keeps_unqualified();
+        qualified_strips_generic_arguments();
     }
 
     #[test]

@@ -163,21 +163,44 @@ pub fn build_cursor(offset: usize, qhash: &str, total: usize, fingerprint: &str)
 mod tests {
     use super::*;
     use crate::core::{
-        shape_page, OversizePolicy, ShapeRequest, CODE_INVALID_CURSOR, CODE_STALE_CURSOR,
+        shape_page, OversizePolicy, ShapeRequest, ShapedPage, CODE_INVALID_CURSOR,
+        CODE_STALE_CURSOR,
     };
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
 
-    #[test]
-    fn budget_is_clamped_between_floor_and_cap() {
-        assert_eq!(clamp_max_chars(None), 8000);
-        assert_eq!(clamp_max_chars(Some(10)), 1000);
-        assert_eq!(clamp_max_chars(Some(999999)), 32000);
-        assert_eq!(clamp_max_chars(Some(5000)), 5000);
+    fn shape_with(
+        items: &[String],
+        max_chars: usize,
+        cursor_raw: Option<&str>,
+        qhash: &str,
+        fingerprint: &str,
+    ) -> NResult<ShapedPage> {
+        shape_page(ShapeRequest {
+            items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &[],
+            footer_lines: &[],
+            max_chars,
+            cursor_raw,
+            qhash,
+            fingerprint,
+            oversize: OversizePolicy::TruncateItem,
+        })
     }
 
-    #[test]
-    fn cursor_round_trip_and_stale_errors() {
+    fn cursor_for(off: usize, qhash: &str, total: usize, fp: &str) -> String {
+        encode_cursor(&CursorData {
+            v: CURSOR_VERSION,
+            off,
+            qhash: qhash.to_string(),
+            total,
+            fp: fp.to_string(),
+        })
+    }
+
+    fn assert_round_trip_and_v1() {
         let c = CursorData {
             v: CURSOR_VERSION,
             off: 42,
@@ -189,114 +212,73 @@ mod tests {
         assert!(!enc.contains('+') && !enc.contains('/') && !enc.contains('='));
         assert_eq!(decode_cursor(&enc).unwrap(), c);
         assert!(decode_cursor("!!!not-base64!!!").is_err());
-        // old v1 cursor rejected
         let v1 = URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&json!({"v":1,"off":0,"qhash":"x","total":1})).unwrap());
         assert_eq!(decode_cursor(&v1).unwrap_err().code, CODE_INVALID_CURSOR);
+    }
 
-        let items: Vec<String> = (0..10).map(|i| format!("item-{}", i)).collect();
-        let qh = query_hash("references", &json!({"target":{"symbol":"X"}}));
-        let fp = fingerprint_lines(&items);
-        // stale: total mismatch
-        let cur = encode_cursor(&CursorData {
-            v: CURSOR_VERSION,
-            off: 2,
-            qhash: qh.clone(),
-            total: 999,
-            fp: fp.clone(),
-        });
-        let err = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 8000,
-            cursor_raw: Some(&cur),
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap_err();
+    fn assert_stale_total(items: &[String], qh: &str, fp: &str) {
+        let cur = cursor_for(2, qh, 999, fp);
+        let err = shape_with(items, 8000, Some(&cur), qh, fp).unwrap_err();
         assert_eq!(err.code, CODE_STALE_CURSOR);
         assert!(err.message.contains("999") && err.message.contains("10"));
-        // stale: qhash mismatch
-        let cur2 = encode_cursor(&CursorData {
-            v: CURSOR_VERSION,
-            off: 2,
-            qhash: "deadbeef".into(),
-            total: 10,
-            fp: fp.clone(),
-        });
-        let err2 = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 8000,
-            cursor_raw: Some(&cur2),
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap_err();
+    }
+
+    fn assert_stale_qhash(items: &[String], qh: &str, fp: &str) {
+        let cur2 = cursor_for(2, "deadbeef", 10, fp);
+        let err2 = shape_with(items, 8000, Some(&cur2), qh, fp).unwrap_err();
         assert_eq!(err2.code, CODE_STALE_CURSOR);
-        // stale: same count, different result locations
+    }
+
+    fn assert_changed_locations(items: &[String], qh: &str, fp: &str) {
         let changed: Vec<String> = (0..10).map(|i| format!("other-{}", i)).collect();
         let fp2 = fingerprint_lines(&changed);
-        let cur3 = encode_cursor(&CursorData {
-            v: CURSOR_VERSION,
-            off: 2,
-            qhash: qh.clone(),
-            total: 10,
-            fp: fp.clone(),
-        });
-        let err3 = shape_page(ShapeRequest {
-            items: &changed,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 8000,
-            cursor_raw: Some(&cur3),
-            qhash: &qh,
-            fingerprint: &fp2,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap_err();
+        let cur3 = cursor_for(2, qh, items.len(), fp);
+        let err3 = shape_with(&changed, 8000, Some(&cur3), qh, &fp2).unwrap_err();
         assert_eq!(err3.code, CODE_STALE_CURSOR);
-        assert!(err3.message.contains(short_fingerprint(&fp)));
+        assert!(err3.message.contains(short_fingerprint(fp)));
         assert!(err3.message.contains(short_fingerprint(&fp2)));
-        // Full fingerprints are shown even when their 12-char prefixes match.
+    }
+
+    fn assert_full_fingerprints_for_matching_prefix(items: &[String], qh: &str) {
         let shared_prefix = "a".repeat(64);
         let other_full = format!("{}b", "a".repeat(63));
-        let cur4 = encode_cursor(&CursorData {
-            v: CURSOR_VERSION,
-            off: 0,
-            qhash: qh.clone(),
-            total: 10,
-            fp: shared_prefix.clone(),
-        });
-        let err4 = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 8000,
-            cursor_raw: Some(&cur4),
-            qhash: &qh,
-            fingerprint: &other_full,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap_err();
+        let cur4 = cursor_for(0, qh, 10, &shared_prefix);
+        let err4 = shape_with(items, 8000, Some(&cur4), qh, &other_full).unwrap_err();
         assert!(err4.message.contains(&shared_prefix), "{}", err4.message);
         assert!(err4.message.contains(&other_full), "{}", err4.message);
         assert_eq!(
             short_fingerprint(&shared_prefix),
             short_fingerprint(&other_full)
         );
+    }
+
+    #[test]
+    fn budget_is_clamped_between_floor_and_cap() {
+        assert_eq!(clamp_max_chars(None), 8000);
+        assert_eq!(clamp_max_chars(Some(10)), 1000);
+        assert_eq!(clamp_max_chars(Some(999999)), 32000);
+        assert_eq!(clamp_max_chars(Some(5000)), 5000);
+    }
+
+    #[test]
+    fn cursor_round_trip_and_stale_errors() {
+        assert_round_trip_and_v1();
+        let items: Vec<String> = (0..10).map(|i| format!("item-{}", i)).collect();
+        let qh = query_hash("references", &json!({"target":{"symbol":"X"}}));
+        let fp = fingerprint_lines(&items);
+        assert_stale_total(&items, &qh, &fp);
+        assert_stale_qhash(&items, &qh, &fp);
+        assert_changed_locations(&items, &qh, &fp);
+        assert_full_fingerprints_for_matching_prefix(&items, &qh);
+    }
+
+    fn first_page_cursor(items: &[String], qh: &str, fp: &str) -> String {
+        let p1 = shape_with(items, 1000, None, qh, fp).unwrap();
+        p1.text
+            .lines()
+            .find_map(|l| l.strip_prefix("cursor: ").map(str::to_string))
+            .expect("first page should be truncated")
     }
 
     #[test]
@@ -309,55 +291,14 @@ mod tests {
             &json!({"query": "value", "kind": null, "glob": null}),
         );
         let fp = fingerprint_lines(&items);
-        let p1 = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 1000,
-            cursor_raw: None,
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap();
-        let cur = p1
-            .text
-            .lines()
-            .find_map(|l| l.strip_prefix("cursor: ").map(str::to_string))
-            .expect("first page should be truncated");
-        let p2 = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 2000,
-            cursor_raw: Some(&cur),
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap();
+        let cur = first_page_cursor(&items, &qh, &fp);
+        let p2 = shape_with(&items, 2000, Some(&cur), &qh, &fp).unwrap();
         assert!(p2.text.contains("total: 80"), "{}", p2.text);
         let other_qh = query_hash(
             "symbol_search",
             &json!({"query": "value", "kind": "method", "glob": null}),
         );
-        let err = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 1000,
-            cursor_raw: Some(&cur),
-            qhash: &other_qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap_err();
+        let err = shape_with(&items, 1000, Some(&cur), &other_qh, &fp).unwrap_err();
         assert_eq!(err.code, CODE_STALE_CURSOR);
         assert!(err.message.contains("target form"), "{}", err.message);
         assert!(err.message.contains("kind"), "{}", err.message);

@@ -302,6 +302,31 @@ mod tests {
         );
     }
 
+    fn pagination_page(
+        items: &[String],
+        cursor: Option<&str>,
+        qh: &str,
+        fp: &str,
+    ) -> crate::core::NResult<crate::core::ShapedPage> {
+        shape_page(ShapeRequest {
+            items,
+            item_groups: None,
+            group_summary: None,
+            header_lines: &[],
+            footer_lines: &[],
+            max_chars: 1000,
+            cursor_raw: cursor,
+            qhash: qh,
+            fingerprint: fp,
+            oversize: OversizePolicy::TruncateItem,
+        })
+    }
+
+    fn cursor_from_page(text: &str) -> String {
+        let line = text.lines().find(|l| l.starts_with("cursor: ")).unwrap();
+        line.trim_start_matches("cursor: ").to_string()
+    }
+
     #[test]
     fn shape_pagination_pages_are_disjoint_and_capped() {
         use crate::core::{fingerprint_lines, query_hash};
@@ -310,19 +335,7 @@ mod tests {
             .collect();
         let qh = query_hash("references", &json!({"target":{"symbol":"Y"}}));
         let fp = fingerprint_lines(&items);
-        let p1 = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 1000,
-            cursor_raw: None,
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap();
+        let p1 = pagination_page(&items, None, &qh, &fp).unwrap();
         assert!(
             p1.text.chars().count() <= 1000,
             "page1 too long: {}",
@@ -330,21 +343,8 @@ mod tests {
         );
         assert!(p1.truncated);
         assert!(p1.text.contains("total: 50"));
-        let cursor_line = p1.text.lines().find(|l| l.starts_with("cursor: ")).unwrap();
-        let cursor = cursor_line.trim_start_matches("cursor: ").to_string();
-        let p2 = shape_page(ShapeRequest {
-            items: &items,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 1000,
-            cursor_raw: Some(&cursor),
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::TruncateItem,
-        })
-        .unwrap();
+        let cursor = cursor_from_page(&p1.text);
+        let p2 = pagination_page(&items, Some(&cursor), &qh, &fp).unwrap();
         let locs1: Vec<&str> = p1.text.lines().filter(|l| l.contains(".rs:")).collect();
         let locs2: Vec<&str> = p2.text.lines().filter(|l| l.contains(".rs:")).collect();
         assert!(!locs1.is_empty() && !locs2.is_empty());
@@ -355,26 +355,8 @@ mod tests {
         let mut pages = 1;
         let mut last = p2;
         while last.truncated {
-            let cur = last
-                .text
-                .lines()
-                .find(|l| l.starts_with("cursor: "))
-                .unwrap()
-                .trim_start_matches("cursor: ")
-                .to_string();
-            last = shape_page(ShapeRequest {
-                items: &items,
-                item_groups: None,
-                group_summary: None,
-                header_lines: &[],
-                footer_lines: &[],
-                max_chars: 1000,
-                cursor_raw: Some(&cur),
-                qhash: &qh,
-                fingerprint: &fp,
-                oversize: OversizePolicy::TruncateItem,
-            })
-            .unwrap();
+            let cur = cursor_from_page(&last.text);
+            last = pagination_page(&items, Some(&cur), &qh, &fp).unwrap();
             pages += 1;
             assert!(pages < 20);
         }

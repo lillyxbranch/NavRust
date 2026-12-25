@@ -4,9 +4,9 @@
 mod common;
 
 use navrust::backend::*;
+use std::path::{Path, PathBuf};
 
-#[test]
-fn module_tree_renders_temp_multi_file_fixture() {
+fn create_module_tree_fixture() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
     let src = dir.join("src");
@@ -43,7 +43,12 @@ mod tests {
         "#[test]\nfn widget_test() {}\n",
     )
     .unwrap();
+    (tmp, dir)
+}
 
+#[test]
+fn module_tree_renders_temp_multi_file_fixture() {
+    let (_tmp, dir) = create_module_tree_fixture();
     // depth 1 shows directories as summaries only
     let d1 = render_module_tree_at(&dir, "src", 1).unwrap();
     assert!(d1[0].starts_with("path src (4 files,"), "{:?}", d1);
@@ -53,7 +58,6 @@ mod tests {
         d1
     );
     assert!(!d1.iter().any(|l| l.contains("mod.rs")), "{:?}", d1);
-
     // depth 2 descends into widget/, mod.rs summary includes Widget + impl summary,
     // tests.rs is marked [tests]
     let d2 = render_module_tree_at(&dir, "src", 2).unwrap();
@@ -70,7 +74,6 @@ mod tests {
     assert!(modline.contains("tests mod [tests]"), "{}", modline);
     let testline = d2.iter().find(|l| l.contains("tests.rs")).unwrap();
     assert!(testline.contains("[tests]"), "{}", testline);
-
     // single-file path mode
     let file = render_module_tree_at(&dir, "src/widget/mod.rs", 2).unwrap();
     assert_eq!(file.len(), 1);
@@ -78,13 +81,12 @@ mod tests {
     assert!(file[0].contains("impl Widget: 2 methods"));
 }
 
-#[test]
-fn dependencies_renderer_forward_reverse_and_summary() {
+fn sample_dep_graph() -> DepGraph {
     let workspace: std::collections::BTreeSet<String> = ["app", "core", "util"]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let graph = DepGraph::new(
+    DepGraph::new(
         workspace,
         vec![
             ("app".into(), "core".into()),
@@ -94,7 +96,12 @@ fn dependencies_renderer_forward_reverse_and_summary() {
             ("core".into(), "serde_json".into()),
             ("util".into(), "serde".into()),
         ],
-    );
+    )
+}
+
+#[test]
+fn dependencies_renderer_forward_reverse_and_summary() {
+    let graph = sample_dep_graph();
     let fwd1 = compute_dep_path(&graph, "app", false, 1);
     assert_eq!(fwd1.external_count, 1);
     assert_eq!(
@@ -144,8 +151,7 @@ fn dependencies_renderer_forward_reverse_and_summary() {
     );
 }
 
-#[test]
-fn diff_context_hunk_to_symbol_mapping_over_temp_git_repo() {
+fn create_diff_repo() -> (tempfile::TempDir, PathBuf, String) {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().to_path_buf();
     std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -172,15 +178,16 @@ pub fn caller() -> i64 {
     common::run_git(&repo, &["config", "user.name", "Test"]);
     common::run_git(&repo, &["add", "src/lib.rs"]);
     common::run_git(&repo, &["commit", "-q", "-m", "initial"]);
-
-    // modify inside render
     let new_source = std::fs::read_to_string(&file).unwrap().replace(
         "        self.total += amount;\n",
         "        self.total += amount;\n        let _debug = self.total;\n",
     );
     std::fs::write(&file, &new_source).unwrap();
+    (tmp, repo, new_source)
+}
 
-    let hunks = git_diff_hunks(&repo, "HEAD").unwrap();
+fn assert_hunks_and_symbols(repo: &Path, new_source: &str) {
+    let hunks = git_diff_hunks(repo, "HEAD").unwrap();
     assert_eq!(hunks.len(), 1, "{:?}", hunks);
     assert_eq!(hunks[0].path, "src/lib.rs");
     assert!(
@@ -188,8 +195,7 @@ pub fn caller() -> i64 {
         "{:?}",
         hunks
     );
-
-    let spans = outline_symbol_spans_from_source(&new_source, "src/lib.rs").unwrap();
+    let spans = outline_symbol_spans_from_source(new_source, "src/lib.rs").unwrap();
     assert!(
         spans
             .iter()
@@ -208,16 +214,17 @@ pub fn caller() -> i64 {
     assert_eq!(mapped.len(), 1, "{:?}", mapped);
     assert_eq!(mapped[0].name, "Widget::render");
     assert_eq!(mapped[0].kind, "METHOD");
+}
 
+fn assert_untracked_and_parsing(repo: &Path) {
     // untracked .rs file is reported
     std::fs::write(repo.join("src/new_file.rs"), "pub fn brand_new() {}\n").unwrap();
-    let untracked = git_untracked_rs(&repo).unwrap();
+    let untracked = git_untracked_rs(repo).unwrap();
     assert!(
         untracked.iter().any(|p| p == "src/new_file.rs"),
         "{:?}",
         untracked
     );
-
     // pure hunk parsing
     assert_eq!(
         parse_hunk_new_range("@@ -35,3 +1355,5 @@ fn x()"),
@@ -235,6 +242,13 @@ pub fn caller() -> i64 {
             end_line: 3
         }]
     );
+}
+
+#[test]
+fn diff_context_hunk_to_symbol_mapping_over_temp_git_repo() {
+    let (_tmp, repo, new_source) = create_diff_repo();
+    assert_hunks_and_symbols(&repo, &new_source);
+    assert_untracked_and_parsing(&repo);
 }
 
 #[tokio::test]

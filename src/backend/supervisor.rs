@@ -224,6 +224,16 @@ pub(crate) fn format_racli_stderr_line(line: &str, color: bool) -> Option<String
     Some(format!("[racli] {}", content))
 }
 
+fn forward_racli_stderr_line(text: &str, color: bool) {
+    let Some(output) = format_racli_stderr_line(text, color) else {
+        return;
+    };
+    let stderr = std::io::stderr();
+    let mut lock = stderr.lock();
+    let _ = lock.write_all(output.as_bytes());
+    let _ = lock.flush();
+}
+
 async fn forward_racli_stderr(stderr: tokio::process::ChildStderr) {
     let color = std::io::stderr().is_terminal();
     let mut reader = tokio::io::BufReader::new(stderr);
@@ -232,16 +242,7 @@ async fn forward_racli_stderr(stderr: tokio::process::ChildStderr) {
         buf.clear();
         match reader.read_until(b'\n', &mut buf).await {
             Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buf);
-                let Some(output) = format_racli_stderr_line(&text, color) else {
-                    continue;
-                };
-                let stderr = std::io::stderr();
-                let mut lock = stderr.lock();
-                let _ = lock.write_all(output.as_bytes());
-                let _ = lock.flush();
-            }
+            Ok(_) => forward_racli_stderr_line(&String::from_utf8_lossy(&buf), color),
         }
     }
 }

@@ -46,11 +46,7 @@ fn opts(query: &str) -> TextSearchOptions {
     }
 }
 
-#[test]
-fn text_search_counts_groups_and_respects_gitignore() {
-    let fixture = fixture();
-    let root = fixture.path();
-    let r = run_text_search(root, &opts("needle")).unwrap();
+fn assert_needle_counts(r: &TextSearchResult) {
     // src: needle + mixed_case (smart-case matches "Needle"),
     // tests: needle_in_inline_tests (#[cfg(test)] -> tests!) + tests/it.rs,
     // bench: bench_needle; other: notes/note.md + notes/long.md
@@ -90,7 +86,14 @@ fn text_search_counts_groups_and_respects_gitignore() {
     // gitignored and target skipped
     assert!(!r.text.contains("ignored.txt"), "{}", r.text);
     assert!(!r.text.contains("target/skip.rs"), "{}", r.text);
+}
 
+#[test]
+fn text_search_counts_groups_and_respects_gitignore() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let r = run_text_search(root, &opts("needle")).unwrap();
+    assert_needle_counts(&r);
     let none = run_text_search(root, &opts("definitely_not_here_xyz")).unwrap();
     assert_eq!(none.total_matches, 0);
     assert!(
@@ -181,6 +184,55 @@ fn text_search_fixed_string_and_case_modes() {
     assert!(CaseMode::parse(Some("bogus")).is_err());
 }
 
+fn collect_search_page_lines(
+    page: &TextSearchResult,
+    pages: usize,
+    collected: &mut Vec<(u64, String)>,
+) {
+    for line in page.text.lines() {
+        let Some(rest) = line.strip_prefix("crates/p/src/lib.rs:") else {
+            continue;
+        };
+        let Some((ln, _)) = rest.split_once(':') else {
+            continue;
+        };
+        let ln: u64 = ln.parse().unwrap();
+        assert!(
+            !collected.iter().any(|(l, _)| *l == ln),
+            "duplicate line {} on page {}",
+            ln,
+            pages
+        );
+        collected.push((ln, line.to_string()));
+    }
+}
+
+fn collect_search_pages(root: &std::path::Path) -> (usize, Vec<(u64, String)>) {
+    let mut collected: Vec<(u64, String)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut o = opts("needle");
+        o.max_chars = 1000;
+        o.cursor = cursor.clone();
+        let page = run_text_search(root, &o).unwrap();
+        assert!(page.text.chars().count() <= 1000, "page {} too long", pages);
+        assert!(
+            page.text.contains("total: 40 matches in 1 files"),
+            "{}",
+            page.text
+        );
+        collect_search_page_lines(&page, pages, &mut collected);
+        pages += 1;
+        assert!(pages < 30, "too many pages");
+        match page.text.lines().find_map(|l| l.strip_prefix("cursor: ")) {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    (pages, collected)
+}
+
 #[test]
 fn text_search_budget_slicing_cursor_pages_and_stale_cursor() {
     let dir = tempfile::tempdir().unwrap();
@@ -204,49 +256,13 @@ fn text_search_budget_slicing_cursor_pages_and_stale_cursor() {
         "{}",
         first.text
     );
-
-    let mut collected: Vec<(u64, String)> = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let mut o = opts("needle");
-        o.max_chars = 1000;
-        o.cursor = cursor.clone();
-        let page = run_text_search(root, &o).unwrap();
-        assert!(page.text.chars().count() <= 1000, "page {} too long", pages);
-        assert!(
-            page.text.contains("total: 40 matches in 1 files"),
-            "{}",
-            page.text
-        );
-        for line in page.text.lines() {
-            if let Some(rest) = line.strip_prefix("crates/p/src/lib.rs:") {
-                if let Some((ln, _)) = rest.split_once(':') {
-                    let ln: u64 = ln.parse().unwrap();
-                    assert!(
-                        !collected.iter().any(|(l, _)| *l == ln),
-                        "duplicate line {} on page {}",
-                        ln,
-                        pages
-                    );
-                    collected.push((ln, line.to_string()));
-                }
-            }
-        }
-        pages += 1;
-        assert!(pages < 30, "too many pages");
-        match page.text.lines().find_map(|l| l.strip_prefix("cursor: ")) {
-            Some(c) => cursor = Some(c.to_string()),
-            None => break,
-        }
-    }
+    let (pages, collected) = collect_search_pages(root);
     assert!(pages > 1, "expected multiple pages");
     assert_eq!(collected.len(), 40);
     let lines: Vec<u64> = collected.iter().map(|(l, _)| *l).collect();
     let mut sorted = lines.clone();
     sorted.sort_unstable();
     assert_eq!(lines, sorted);
-
     // stale cursor: change line text while keeping 40 matches
     let changed: String = content.replace("padding text", "padding text CHANGED");
     write(root, "crates/p/src/lib.rs", &changed);

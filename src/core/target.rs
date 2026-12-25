@@ -190,8 +190,12 @@ mod tests {
     use super::*;
     use crate::core::CODE_INVALID_TARGET;
 
-    #[test]
-    fn parse_target_validates_symbol_position_and_fields() {
+    fn assert_invalid_target(args: serde_json::Value) {
+        let e = parse_target(&args).unwrap_err();
+        assert_eq!(e.code, CODE_INVALID_TARGET);
+    }
+
+    fn valid_targets_parse() {
         let (t, k, g) = parse_target(&json!({"target":{"symbol":"Widget::render"}})).unwrap();
         assert_eq!(t, Target::Symbol("Widget::render".into()));
         assert!(k.is_none() && g.is_none());
@@ -208,52 +212,26 @@ mod tests {
             }
         );
         assert_eq!(k2.as_deref(), Some("struct"));
-        // both forms
-        let e =
-            parse_target(&json!({"target":{"symbol":"X","path":"a.rs","line":1,"character":1}}))
-                .unwrap_err();
-        assert_eq!(e.code, CODE_INVALID_TARGET);
-        // neither
-        assert_eq!(
-            parse_target(&json!({"target":{}})).unwrap_err().code,
-            CODE_INVALID_TARGET
-        );
-        // partial position
-        assert_eq!(
-            parse_target(&json!({"target":{"path":"a.rs","line":1}}))
-                .unwrap_err()
-                .code,
-            CODE_INVALID_TARGET
-        );
-        // 0 line
-        assert_eq!(
-            parse_target(&json!({"target":{"path":"a.rs","line":0,"character":1}}))
-                .unwrap_err()
-                .code,
-            CODE_INVALID_TARGET
-        );
-        // empty symbol
-        assert_eq!(
-            parse_target(&json!({"target":{"symbol":"  "}}))
-                .unwrap_err()
-                .code,
-            CODE_INVALID_TARGET
-        );
-        // missing target
-        assert_eq!(
-            parse_target(&json!({})).unwrap_err().code,
-            CODE_INVALID_TARGET
-        );
-        // unknown key
-        assert_eq!(
-            parse_target(&json!({"target":{"symbol":"X","bogus":1}}))
-                .unwrap_err()
-                .code,
-            CODE_INVALID_TARGET
-        );
-        // kind inside target tolerated
         let (_, k3, _) = parse_target(&json!({"target":{"symbol":"X","kind":"struct"}})).unwrap();
         assert_eq!(k3.as_deref(), Some("struct"));
+    }
+
+    fn invalid_targets_are_rejected() {
+        assert_invalid_target(
+            json!({"target":{"symbol":"X","path":"a.rs","line":1,"character":1}}),
+        );
+        assert_invalid_target(json!({"target":{}}));
+        assert_invalid_target(json!({"target":{"path":"a.rs","line":1}}));
+        assert_invalid_target(json!({"target":{"path":"a.rs","line":0,"character":1}}));
+        assert_invalid_target(json!({"target":{"symbol":"  "}}));
+        assert_invalid_target(json!({}));
+        assert_invalid_target(json!({"target":{"symbol":"X","bogus":1}}));
+    }
+
+    #[test]
+    fn parse_target_validates_symbol_position_and_fields() {
+        valid_targets_parse();
+        invalid_targets_are_rejected();
     }
 
     #[test]

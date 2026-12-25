@@ -3,6 +3,29 @@
 
 use navrust::backend::*;
 
+fn sample_test_callers() -> Vec<ContextCall> {
+    vec![
+        ContextCall {
+            name: "test_a".into(),
+            path: "tests/a.rs".into(),
+            line: 5,
+            col: 1,
+        },
+        ContextCall {
+            name: "test_b".into(),
+            path: "tests/a.rs".into(),
+            line: 20,
+            col: 1,
+        },
+        ContextCall {
+            name: "test_c".into(),
+            path: "tests/b.rs".into(),
+            line: 7,
+            col: 1,
+        },
+    ]
+}
+
 fn sample_context_data() -> ContextData {
     ContextData {
         header: "demo [FUNCTION] src/lib.rs:10:1".to_string(),
@@ -21,26 +44,7 @@ fn sample_context_data() -> ContextData {
             line: 100,
             col: 5,
         }],
-        test_callers: vec![
-            ContextCall {
-                name: "test_a".into(),
-                path: "tests/a.rs".into(),
-                line: 5,
-                col: 1,
-            },
-            ContextCall {
-                name: "test_b".into(),
-                path: "tests/a.rs".into(),
-                line: 20,
-                col: 1,
-            },
-            ContextCall {
-                name: "test_c".into(),
-                path: "tests/b.rs".into(),
-                line: 7,
-                col: 1,
-            },
-        ],
+        test_callers: sample_test_callers(),
         workspace_callees: (0..25)
             .map(|i| ContextCall {
                 name: format!("callee_{i}"),
@@ -98,8 +102,7 @@ fn context_section_ordering_and_defaults() {
     );
 }
 
-#[test]
-fn context_budget_clipping_has_continuation_for_every_requested_section() {
+fn inflated_context_data() -> ContextData {
     let mut data = sample_context_data();
     data.signature = (0..40)
         .map(|i| format!("pub fn demo_line_{i}(x: i64) -> i64"))
@@ -121,6 +124,12 @@ fn context_budget_clipping_has_continuation_for_every_requested_section() {
             col: 1,
         })
         .collect();
+    data
+}
+
+#[test]
+fn context_budget_clipping_has_continuation_for_every_requested_section() {
+    let data = inflated_context_data();
     let include = vec![
         ContextSection::Signature,
         ContextSection::Documentation,
@@ -183,9 +192,31 @@ fn hover_documentation_extraction() {
     assert_eq!(docs, vec!["Render one widget interval."]);
 }
 
-#[test]
-fn impact_grouping_and_headers() {
-    let data = ImpactData {
+fn sample_impact_test_callers() -> Vec<ContextCall> {
+    vec![
+        ContextCall {
+            name: "t1".into(),
+            path: "tests/a.rs".into(),
+            line: 5,
+            col: 1,
+        },
+        ContextCall {
+            name: "t2".into(),
+            path: "tests/a.rs".into(),
+            line: 9,
+            col: 1,
+        },
+        ContextCall {
+            name: "t3".into(),
+            path: "tests/b.rs".into(),
+            line: 7,
+            col: 1,
+        },
+    ]
+}
+
+fn sample_impact_data() -> ImpactData {
+    ImpactData {
         header: "impact: demo [FUNCTION] src/lib.rs:10".into(),
         production_callers: vec![
             ContextCall {
@@ -201,26 +232,7 @@ fn impact_grouping_and_headers() {
                 col: 1,
             },
         ],
-        test_callers: vec![
-            ContextCall {
-                name: "t1".into(),
-                path: "tests/a.rs".into(),
-                line: 5,
-                col: 1,
-            },
-            ContextCall {
-                name: "t2".into(),
-                path: "tests/a.rs".into(),
-                line: 9,
-                col: 1,
-            },
-            ContextCall {
-                name: "t3".into(),
-                path: "tests/b.rs".into(),
-                line: 7,
-                col: 1,
-            },
-        ],
+        test_callers: sample_impact_test_callers(),
         direct_files: vec![
             ("src/a.rs".into(), 2),
             ("tests/a.rs".into(), 2),
@@ -236,8 +248,12 @@ fn impact_grouping_and_headers() {
         reference_groups: vec![("src".into(), 17), ("tests".into(), 9)],
         second_order: vec!["p1 src/a.rs:10:1 <- q1 src/b.rs:30:1".into()],
         continuation: vec!["second_order detail clipped: 1 of 2 shown via callers depth=2".into()],
-    };
-    let plan = render_impact_plan(&data);
+    }
+}
+
+#[test]
+fn impact_grouping_and_headers() {
+    let plan = render_impact_plan(&sample_impact_data());
     assert!(plan
         .header_lines
         .iter()

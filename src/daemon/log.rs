@@ -161,6 +161,20 @@ mod tests {
         assert!(root.join("2020-01-01.jsonl").is_dir());
     }
 
+    fn append_worker(root: &std::path::Path, config: &std::sync::Arc<NavConfig>, t: i32) {
+        for i in 0..25 {
+            let rec = json!({
+                "ts": "2026-12-24T00:00:00+00:00",
+                "tool": format!("tool_{t}"),
+                "target": format!("target_{i}"),
+                "returned_chars": 10 + i,
+                "raw_chars": 20 + i,
+                "latency_ms": 1
+            });
+            append_log_with_config(root, config, &rec);
+        }
+    }
+
     #[test]
     fn concurrent_append_writes_complete_jsonl_lines() {
         let root_dir = tempfile::tempdir().unwrap();
@@ -173,19 +187,7 @@ mod tests {
         for t in 0..8 {
             let root = root.clone();
             let config = config.clone();
-            handles.push(std::thread::spawn(move || {
-                for i in 0..25 {
-                    let rec = json!({
-                        "ts": "2026-12-24T00:00:00+00:00",
-                        "tool": format!("tool_{t}"),
-                        "target": format!("target_{i}"),
-                        "returned_chars": 10 + i,
-                        "raw_chars": 20 + i,
-                        "latency_ms": 1
-                    });
-                    append_log_with_config(&root, &config, &rec);
-                }
-            }));
+            handles.push(std::thread::spawn(move || append_worker(&root, &config, t)));
         }
         for h in handles {
             h.join().unwrap();

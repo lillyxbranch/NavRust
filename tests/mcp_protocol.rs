@@ -36,6 +36,24 @@ fn result_of(resp: &Value) -> &Value {
         .unwrap_or_else(|| panic!("expected result, got {resp}"))
 }
 
+fn call_tool_request(
+    call: &mut impl FnMut(&str, &Value) -> NResult<String>,
+    id: i64,
+    arguments: Value,
+    meta: Value,
+) -> Value {
+    let resp = handle_request(
+        &request(
+            id,
+            "tools/call",
+            json!({"name": "symbol_search", "arguments": arguments, "_meta": meta}),
+        ),
+        call,
+    )
+    .unwrap();
+    result_of(&resp).clone()
+}
+
 #[test]
 fn discover_returns_2026_07_28_discover_result() {
     let mut call = ok_call();
@@ -118,24 +136,15 @@ fn tools_call_strips_arguments_meta_and_returns_fresh_content_every_time() {
         calls.borrow_mut().push((tool.to_string(), args.clone()));
         Ok("FAKE_OUTPUT".to_string())
     };
-
-    let resp = handle_request(
-        &request(
-            4,
-            "tools/call",
-            json!({
-                "name": "symbol_search",
-                "arguments": {
-                    "query": "RunConfig",
-                    "_meta": {"ai.opencode/sessionID": "arguments-meta-is-stripped"}
-                },
-                "_meta": valid_meta()
-            }),
-        ),
+    let result = call_tool_request(
         &mut call,
-    )
-    .unwrap();
-    let result = result_of(&resp);
+        4,
+        json!({
+            "query": "RunConfig",
+            "_meta": {"ai.opencode/sessionID": "arguments-meta-is-stripped"}
+        }),
+        valid_meta(),
+    );
     assert_eq!(result["resultType"], "complete");
     assert_eq!(
         result["content"],
@@ -150,56 +159,24 @@ fn tools_call_strips_arguments_meta_and_returns_fresh_content_every_time() {
     assert_eq!(calls.borrow()[0].1, json!({"query": "RunConfig"}));
 
     // Identical repeated calls both reach the backend and return fresh content.
-    let repeated = |id: i64| {
-        request(
-            id,
-            "tools/call",
-            json!({
-                "name": "symbol_search",
-                "arguments": {"query": "RunConfig"},
-                "_meta": valid_meta()
-            }),
-        )
-    };
-    let first = handle_request(&repeated(5), &mut call).unwrap();
-    let second = handle_request(&repeated(6), &mut call).unwrap();
+    let first = call_tool_request(&mut call, 5, json!({"query": "RunConfig"}), valid_meta());
+    let second = call_tool_request(&mut call, 6, json!({"query": "RunConfig"}), valid_meta());
     assert_eq!(calls.borrow().len(), 3);
-    assert_eq!(
-        result_of(&first)["content"][0]["text"],
-        json!("FAKE_OUTPUT")
-    );
-    assert_eq!(
-        result_of(&second)["content"][0]["text"],
-        json!("FAKE_OUTPUT")
-    );
+    assert_eq!(first["content"][0]["text"], json!("FAKE_OUTPUT"));
+    assert_eq!(second["content"][0]["text"], json!("FAKE_OUTPUT"));
 
     // Unknown _meta keys are ignored.
-    let resp = handle_request(
-        &request(
-            7,
-            "tools/call",
-            json!({
-                "name": "symbol_search",
-                "arguments": {"query": "RunConfig"},
-                "_meta": meta_with("navrust/sessionID", "not-supported")
-            }),
-        ),
+    let resp = call_tool_request(
         &mut call,
-    )
-    .unwrap();
-    assert_eq!(result_of(&resp)["isError"], false);
+        7,
+        json!({"query": "RunConfig"}),
+        meta_with("navrust/sessionID", "not-supported"),
+    );
+    assert_eq!(resp["isError"], false);
     assert_eq!(calls.borrow().len(), 4);
 
     // Non-object arguments are treated as empty arguments.
-    handle_request(
-        &request(
-            8,
-            "tools/call",
-            json!({"name": "symbol_search", "arguments": "not-an-object", "_meta": valid_meta()}),
-        ),
-        &mut call,
-    )
-    .unwrap();
+    call_tool_request(&mut call, 8, json!("not-an-object"), valid_meta());
     assert_eq!(calls.borrow()[4].1, json!({}));
 }
 
@@ -248,68 +225,56 @@ fn tools_call_reports_tool_errors_and_unknown_tools_as_is_error_results() {
         .contains("unknown tool 'not_a_tool'"));
 }
 
-#[test]
-fn request_meta_validation_errors_match_2026_07_28() {
-    let mut call = ok_call();
-
-    // Every method rejects a missing _meta with -32602.
-    for method in ["server/discover", "tools/list", "tools/call"] {
-        let resp = handle_request(&request(20, method, json!({})), &mut call).unwrap();
-        assert_eq!(resp["error"]["code"], -32602, "{method}: {resp}");
-        assert!(resp.get("result").is_none());
-    }
-
-    let missing_version = {
-        let mut meta = valid_meta();
-        meta.as_object_mut()
-            .unwrap()
-            .remove("io.modelcontextprotocol/protocolVersion");
-        meta
-    };
-    let missing_caps = {
-        let mut meta = valid_meta();
-        meta.as_object_mut()
-            .unwrap()
-            .remove("io.modelcontextprotocol/clientCapabilities");
-        meta
-    };
-    let bad_version = {
-        let mut meta = valid_meta();
-        meta["io.modelcontextprotocol/protocolVersion"] = json!(20260728);
-        meta
-    };
-    let bad_caps = {
-        let mut meta = valid_meta();
-        meta["io.modelcontextprotocol/clientCapabilities"] = json!(["tools"]);
-        meta
-    };
-    let bad_info = {
-        let mut meta = valid_meta();
-        meta["io.modelcontextprotocol/clientInfo"] = json!({"name": "opencode"});
-        meta
-    };
+fn invalid_meta_variants() -> Vec<(&'static str, Value)> {
+    let mut missing_version = valid_meta();
+    missing_version
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/protocolVersion");
+    let mut missing_caps = valid_meta();
+    missing_caps
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientCapabilities");
+    let mut bad_version = valid_meta();
+    bad_version["io.modelcontextprotocol/protocolVersion"] = json!(20260728);
+    let mut bad_caps = valid_meta();
+    bad_caps["io.modelcontextprotocol/clientCapabilities"] = json!(["tools"]);
+    let mut bad_info = valid_meta();
+    bad_info["io.modelcontextprotocol/clientInfo"] = json!({"name": "opencode"});
     let non_object_meta = json!({"_meta": "2026-07-28"});
-
-    for (label, params) in [
+    vec![
         ("missing protocolVersion", json!({"_meta": missing_version})),
         ("missing clientCapabilities", json!({"_meta": missing_caps})),
         ("non-string protocolVersion", json!({"_meta": bad_version})),
         ("non-object clientCapabilities", json!({"_meta": bad_caps})),
         ("clientInfo missing version", json!({"_meta": bad_info})),
         ("non-object _meta", non_object_meta),
-    ] {
-        let resp = handle_request(&request(21, "tools/list", params), &mut call).unwrap();
+    ]
+}
+
+fn assert_missing_and_invalid_meta(call: &mut impl FnMut(&str, &Value) -> NResult<String>) {
+    // Every method rejects a missing _meta with -32602.
+    for method in ["server/discover", "tools/list", "tools/call"] {
+        let resp = handle_request(&request(20, method, json!({})), call).unwrap();
+        assert_eq!(resp["error"]["code"], -32602, "{method}: {resp}");
+        assert!(resp.get("result").is_none());
+    }
+    for (label, params) in invalid_meta_variants() {
+        let resp = handle_request(&request(21, "tools/list", params), call).unwrap();
         assert_eq!(resp["error"]["code"], -32602, "{label}: {resp}");
         assert!(resp["error"]["data"].is_null(), "{label}: {resp}");
     }
+}
 
+fn assert_unsupported_version_meta(call: &mut impl FnMut(&str, &Value) -> NResult<String>) {
     // Missing required field is malformed (-32602) even if the version is unsupported.
     let unsupported_missing_caps = json!({
         "io.modelcontextprotocol/protocolVersion": "2025-11-25"
     });
     let resp = handle_request(
         &request(22, "tools/list", json!({"_meta": unsupported_missing_caps})),
-        &mut call,
+        call,
     )
     .unwrap();
     assert_eq!(resp["error"]["code"], -32602, "{resp}");
@@ -318,11 +283,8 @@ fn request_meta_validation_errors_match_2026_07_28() {
     let mut unsupported = valid_meta();
     unsupported["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
     for method in ["server/discover", "tools/list", "tools/call"] {
-        let resp = handle_request(
-            &request(23, method, json!({"_meta": unsupported})),
-            &mut call,
-        )
-        .unwrap();
+        let resp =
+            handle_request(&request(23, method, json!({"_meta": unsupported})), call).unwrap();
         assert_eq!(resp["error"]["code"], -32022, "{method}: {resp}");
         assert_eq!(
             resp["error"]["data"],
@@ -330,6 +292,13 @@ fn request_meta_validation_errors_match_2026_07_28() {
         );
         assert!(resp.get("result").is_none());
     }
+}
+
+#[test]
+fn request_meta_validation_errors_match_2026_07_28() {
+    let mut call = ok_call();
+    assert_missing_and_invalid_meta(&mut call);
+    assert_unsupported_version_meta(&mut call);
 }
 
 #[test]

@@ -16,8 +16,36 @@ fn row(path: &str, line: u32, ch: u32, rendered: &str) -> LocationRow {
     }
 }
 
-#[test]
-fn references_dedup_and_declaration_counting() {
+fn page_with(
+    items: &[String],
+    cursor: Option<&str>,
+    qh: &str,
+    fp: &str,
+    oversize: OversizePolicy,
+) -> NResult<ShapedPage> {
+    shape_page(ShapeRequest {
+        items,
+        item_groups: None,
+        group_summary: None,
+        header_lines: &[],
+        footer_lines: &[],
+        max_chars: 1000,
+        cursor_raw: cursor,
+        qhash: qh,
+        fingerprint: fp,
+        oversize,
+    })
+}
+
+fn cursor_from_page(text: &str) -> String {
+    text.lines()
+        .find(|l| l.starts_with("cursor: "))
+        .unwrap()
+        .trim_start_matches("cursor: ")
+        .to_string()
+}
+
+fn reference_fixture() -> (DeclarationLocation, Vec<LocationRow>) {
     let decl = LocationRow {
         path: "crates/demo/src/widget/mod.rs".to_string(),
         start_line: 3155,
@@ -54,7 +82,12 @@ fn references_dedup_and_declaration_counting() {
     }
     // one duplicate test location too
     rows.push(rows[3].clone());
+    (declaration, rows)
+}
 
+#[test]
+fn references_dedup_and_declaration_counting() {
+    let (declaration, rows) = reference_fixture();
     let asm = assemble_references(
         rows,
         &declaration,
@@ -84,6 +117,18 @@ fn references_dedup_and_declaration_counting() {
     assert_eq!(uniq.len(), asm.items.len());
 }
 
+fn page_data_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| {
+            !l.starts_with("total: ")
+                && !l.starts_with("showing: ")
+                && !l.starts_with("truncated: ")
+                && !l.starts_with("cursor: ")
+        })
+        .map(String::from)
+        .collect()
+}
+
 #[test]
 fn cursor_v2_fingerprint_detects_same_count_changed_results() {
     let a: Vec<String> = (0..120)
@@ -95,43 +140,11 @@ fn cursor_v2_fingerprint_detects_same_count_changed_results() {
     let qh = query_hash("references", &json!({"target":{"symbol":"X"}}));
     let fpa = fingerprint_lines(&a);
     let fpb = fingerprint_lines(&b);
-
-    let p1 = shape_page(ShapeRequest {
-        items: &a,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        footer_lines: &[],
-        max_chars: 1000,
-        cursor_raw: None,
-        qhash: &qh,
-        fingerprint: &fpa,
-        oversize: OversizePolicy::TruncateItem,
-    })
-    .unwrap();
+    let p1 = page_with(&a, None, &qh, &fpa, OversizePolicy::TruncateItem).unwrap();
     assert!(p1.truncated);
-    let cursor = p1
-        .text
-        .lines()
-        .find(|l| l.starts_with("cursor: "))
-        .unwrap()
-        .trim_start_matches("cursor: ")
-        .to_string();
-
+    let cursor = cursor_from_page(&p1.text);
     // Same total (120), different locations, same query: must be STALE_CURSOR.
-    let err = shape_page(ShapeRequest {
-        items: &b,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        footer_lines: &[],
-        max_chars: 1000,
-        cursor_raw: Some(&cursor),
-        qhash: &qh,
-        fingerprint: &fpb,
-        oversize: OversizePolicy::TruncateItem,
-    })
-    .unwrap_err();
+    let err = page_with(&b, Some(&cursor), &qh, &fpb, OversizePolicy::TruncateItem).unwrap_err();
     assert_eq!(err.code, CODE_STALE_CURSOR);
     assert!(
         err.message.contains(short_fingerprint(&fpa)),
@@ -143,34 +156,10 @@ fn cursor_v2_fingerprint_detects_same_count_changed_results() {
         "{}",
         err.message
     );
-
     // Same result set continues fine and stays disjoint.
-    let p2 = shape_page(ShapeRequest {
-        items: &a,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        footer_lines: &[],
-        max_chars: 1000,
-        cursor_raw: Some(&cursor),
-        qhash: &qh,
-        fingerprint: &fpa,
-        oversize: OversizePolicy::TruncateItem,
-    })
-    .unwrap();
-    let data = |t: &str| -> Vec<String> {
-        t.lines()
-            .filter(|l| {
-                !l.starts_with("total: ")
-                    && !l.starts_with("showing: ")
-                    && !l.starts_with("truncated: ")
-                    && !l.starts_with("cursor: ")
-            })
-            .map(String::from)
-            .collect()
-    };
-    let d1 = data(&p1.text);
-    let d2 = data(&p2.text);
+    let p2 = page_with(&a, Some(&cursor), &qh, &fpa, OversizePolicy::TruncateItem).unwrap();
+    let d1 = page_data_lines(&p1.text);
+    let d2 = page_data_lines(&p2.text);
     assert!(!d1.is_empty() && !d2.is_empty());
     for l in &d1 {
         assert!(!d2.contains(l), "overlap: {l}");
@@ -204,38 +193,12 @@ fn combined_source_fingerprint(lines: &[String], source_text: &str) -> String {
     ))
 }
 
-#[test]
-fn source_lines_paginate_losslessly_and_stale_on_change() {
-    let text: String = (1..=140)
-        .map(|i| format!("    let value_{i} = {i} + 1; // source line {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let all = source_line_items(&text, 3142);
-    assert_eq!(all.len(), 140);
-    assert!(all[0].starts_with("3143"));
-    let qh = query_hash(
-        "definition",
-        &json!({"target":{"symbol":"X"},"source":true}),
-    );
-    let fp = combined_source_fingerprint(&all, &text);
-
+fn collect_source_pages(all: &[String], qh: &str, fp: &str) -> (usize, Vec<String>) {
     let mut collected: Vec<String> = Vec::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0usize;
     loop {
-        let page = shape_page(ShapeRequest {
-            items: &all,
-            item_groups: None,
-            group_summary: None,
-            header_lines: &[],
-            footer_lines: &[],
-            max_chars: 1000,
-            cursor_raw: cursor.as_deref(),
-            qhash: &qh,
-            fingerprint: &fp,
-            oversize: OversizePolicy::AllowFull,
-        })
-        .unwrap();
+        let page = page_with(all, cursor.as_deref(), qh, fp, OversizePolicy::AllowFull).unwrap();
         assert!(
             page.text.chars().count() <= 1000,
             "page {pages} too long: {}",
@@ -250,48 +213,42 @@ fn source_lines_paginate_losslessly_and_stale_on_change() {
             None => break,
         }
     }
+    (pages, collected)
+}
+
+#[test]
+fn source_lines_paginate_losslessly_and_stale_on_change() {
+    let text: String = (1..=140)
+        .map(|i| format!("    let value_{i} = {i} + 1; // source line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let all = source_line_items(&text, 3142);
+    assert_eq!(all.len(), 140);
+    assert!(all[0].starts_with("3143"));
+    let qh = query_hash(
+        "definition",
+        &json!({"target":{"symbol":"X"},"source":true}),
+    );
+    let fp = combined_source_fingerprint(&all, &text);
+    let (pages, collected) = collect_source_pages(&all, &qh, &fp);
     assert!(pages > 1, "fixture should span multiple pages");
     assert_eq!(collected.len(), all.len());
     assert_eq!(collected, all);
     assert_eq!(fingerprint_lines(&collected), fingerprint_lines(&all));
-
     // File changed mid-pagination (same line count!): STALE_CURSOR.
     let changed_text = format!("{text} // changed");
     let changed = source_line_items(&changed_text, 3142);
     assert_eq!(changed.len(), all.len());
     let changed_fp = combined_source_fingerprint(&changed, &changed_text);
-    let first = shape_page(ShapeRequest {
-        items: &all,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        footer_lines: &[],
-        max_chars: 1000,
-        cursor_raw: None,
-        qhash: &qh,
-        fingerprint: &fp,
-        oversize: OversizePolicy::AllowFull,
-    })
-    .unwrap();
-    let cur = first
-        .text
-        .lines()
-        .find(|l| l.starts_with("cursor: "))
-        .unwrap()
-        .trim_start_matches("cursor: ")
-        .to_string();
-    let err = shape_page(ShapeRequest {
-        items: &changed,
-        item_groups: None,
-        group_summary: None,
-        header_lines: &[],
-        footer_lines: &[],
-        max_chars: 1000,
-        cursor_raw: Some(&cur),
-        qhash: &qh,
-        fingerprint: &changed_fp,
-        oversize: OversizePolicy::AllowFull,
-    })
+    let first = page_with(&all, None, &qh, &fp, OversizePolicy::AllowFull).unwrap();
+    let cur = cursor_from_page(&first.text);
+    let err = page_with(
+        &changed,
+        Some(&cur),
+        &qh,
+        &changed_fp,
+        OversizePolicy::AllowFull,
+    )
     .unwrap_err();
     assert_eq!(err.code, CODE_STALE_CURSOR);
     assert!(err.message.contains(short_fingerprint(&fp)));

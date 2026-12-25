@@ -656,40 +656,43 @@ mod tests {
         }
     }
 
+    fn outline_sample_doc() -> Vec<OutlineItem<'static>> {
+        let struct_item = OutlineItem {
+            entry: make_entry(
+                EntryRole::Item,
+                SymbolType::Struct,
+                "Widget",
+                "pub struct Widget",
+                2182,
+            ),
+            is_import: false,
+            is_exported: true,
+            members: vec![OutlineMember {
+                entry: make_entry(EntryRole::Member, SymbolType::Field, "base", "", 2183),
+                is_public: false,
+            }],
+        };
+        let impl_item = OutlineItem {
+            entry: make_entry(
+                EntryRole::Item,
+                SymbolType::Object,
+                "Widget",
+                "impl Widget",
+                2219,
+            ),
+            is_import: false,
+            is_exported: false,
+            members: vec![OutlineMember {
+                entry: make_entry(EntryRole::Member, SymbolType::Method, "render", "", 3155),
+                is_public: true,
+            }],
+        };
+        vec![struct_item, impl_item]
+    }
+
     #[test]
     fn outline_rendering_contains_member_and_ranges() {
-        let doc = vec![
-            OutlineItem {
-                entry: make_entry(
-                    EntryRole::Item,
-                    SymbolType::Struct,
-                    "Widget",
-                    "pub struct Widget",
-                    2182,
-                ),
-                is_import: false,
-                is_exported: true,
-                members: vec![OutlineMember {
-                    entry: make_entry(EntryRole::Member, SymbolType::Field, "base", "", 2183),
-                    is_public: false,
-                }],
-            },
-            OutlineItem {
-                entry: make_entry(
-                    EntryRole::Item,
-                    SymbolType::Object,
-                    "Widget",
-                    "impl Widget",
-                    2219,
-                ),
-                is_import: false,
-                is_exported: false,
-                members: vec![OutlineMember {
-                    entry: make_entry(EntryRole::Member, SymbolType::Method, "render", "", 3155),
-                    is_public: true,
-                }],
-            },
-        ];
+        let doc = outline_sample_doc();
         let opts = OutlineOptions {
             depth: 2,
             ..Default::default()
@@ -698,7 +701,6 @@ mod tests {
         assert!(out.iter().any(|l| l.contains("Widget.render")), "{:?}", out);
         assert!(out.iter().any(|l| l.contains("L3156-3156")), "{:?}", out);
         assert!(out.iter().any(|l| l.contains("Widget.base")), "{:?}", out);
-
         let d1 = render_outline_views(
             "",
             &doc,

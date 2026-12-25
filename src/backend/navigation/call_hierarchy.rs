@@ -403,24 +403,29 @@ mod tests {
     use super::no_call_hierarchy_error;
     use racli::symbol::Target as RacliTarget;
 
+    fn target_range() -> racli::symbol::RangeJson {
+        racli::symbol::RangeJson {
+            start: racli::symbol::PositionJson {
+                line: 4,
+                character: 4,
+            },
+            end: racli::symbol::PositionJson {
+                line: 4,
+                character: 10,
+            },
+        }
+    }
+
     fn target(kind: &str) -> RacliTarget {
+        let symbol = racli::symbol::SymbolMatch {
+            name: "Widget".into(),
+            kind: kind.into(),
+            container_name: None,
+            uri: "file:///workspace/src/lib.rs".into(),
+            range: target_range(),
+        };
         RacliTarget {
-            symbol: Some(racli::symbol::SymbolMatch {
-                name: "Widget".into(),
-                kind: kind.into(),
-                container_name: None,
-                uri: "file:///workspace/src/lib.rs".into(),
-                range: racli::symbol::RangeJson {
-                    start: racli::symbol::PositionJson {
-                        line: 4,
-                        character: 4,
-                    },
-                    end: racli::symbol::PositionJson {
-                        line: 4,
-                        character: 10,
-                    },
-                },
-            }),
+            symbol: Some(symbol),
             file_path: "/workspace/src/lib.rs".to_string(),
             line: 4,
             character: 4,
