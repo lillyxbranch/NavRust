@@ -74,6 +74,124 @@ fn target_specs(target: &Target) -> Vec<TargetSpec> {
     }
 }
 
+pub(crate) const QUALIFIED_NOT_FOUND_HINT: &str = "qualified names must match the definition's container (e.g. Type::member); check the qualifier or use symbol_search/a position target";
+
+/// Last segment of a `Type::member` / `a::b::Type::member` qualifier, or
+/// `None` for an unqualified symbol.
+pub(crate) fn qualifier_last_segment(symbol: &str) -> Option<&str> {
+    let (qualifier, _leaf) = symbol.rsplit_once("::")?;
+    qualifier.rsplit("::").next()
+}
+
+fn container_last_segment(container: Option<&str>) -> Option<&str> {
+    container.and_then(|c| c.rsplit("::").next())
+}
+
+fn qualified_not_found_error(symbol: &str, expected: &str, rejected: &[RacliTarget]) -> NavError {
+    let candidates = candidates_of(rejected, symbol);
+    let mut message = format!(
+        "no definition for '{}' matches container '{}': {} candidate(s) rejected",
+        symbol,
+        expected,
+        candidates.len()
+    );
+    for c in candidates.iter().take(10) {
+        message.push_str(&format!(
+            "\n- {} [{}] {}:{}",
+            c.name, c.kind, c.path, c.line
+        ));
+    }
+    if candidates.len() > 10 {
+        message.push_str(&format!("\n- ... and {} more", candidates.len() - 10));
+    }
+    NavError::new(CODE_NOT_FOUND, message, QUALIFIED_NOT_FOUND_HINT)
+}
+
+/// Keep only targets whose `container_name` last segment matches the
+/// qualifier's last segment. Only applies to qualified `Target::Symbol`s.
+pub(crate) fn filter_qualified_targets(
+    targets: Vec<RacliTarget>,
+    symbol: &str,
+) -> NResult<Vec<RacliTarget>> {
+    let Some(expected) = qualifier_last_segment(symbol) else {
+        return Ok(targets);
+    };
+    let before = targets.len();
+    let mut kept = Vec::new();
+    let mut rejected = Vec::new();
+    for target in targets {
+        let matches = target
+            .symbol
+            .as_ref()
+            .and_then(|m| container_last_segment(m.container_name.as_deref()))
+            == Some(expected);
+        if matches {
+            kept.push(target);
+        } else {
+            rejected.push(target);
+        }
+    }
+    if kept.is_empty() && before > 0 {
+        return Err(qualified_not_found_error(symbol, expected, &rejected));
+    }
+    Ok(kept)
+}
+
+fn resolve_position_path(root: &Path, path: &str) -> PathBuf {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    }
+}
+
+/// Validate a 1-based line/character against source text using UTF-16 code
+/// units for the character column. The end of a line (length + 1) is allowed.
+pub(crate) fn validate_position_in_source(source: &str, line: u64, character: u64) -> NResult<()> {
+    let lines: Vec<&str> = source
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let Some(text) = (line >= 1)
+        .then(|| lines.get((line - 1) as usize))
+        .flatten()
+    else {
+        return Err(position_range_error(format!(
+            "line {} is beyond the file's {} line(s)",
+            line,
+            lines.len()
+        )));
+    };
+    let line_len = text.encode_utf16().count();
+    if character > line_len as u64 + 1 {
+        return Err(position_range_error(format!(
+            "character {} is beyond line {}'s length of {} UTF-16 code units (max {})",
+            character,
+            line,
+            line_len,
+            line_len + 1
+        )));
+    }
+    Ok(())
+}
+
+fn position_range_error(detail: String) -> NavError {
+    NavError::new(
+        CODE_INVALID_TARGET,
+        format!("position is out of range: {}", detail),
+        INVALID_POSITION_HINT,
+    )
+}
+
+fn validate_position_file(root: &Path, path: &str, line: u64, character: u64) -> NResult<()> {
+    let resolved = resolve_position_path(root, path);
+    let Ok(source) = std::fs::read_to_string(&resolved) else {
+        return Ok(());
+    };
+    validate_position_in_source(&source, line, character)
+}
+
 pub(crate) const INVALID_POSITION_HINT: &str =
     "provide a 1-based line/character inside the target file, or use a symbol target";
 
@@ -158,6 +276,14 @@ pub(crate) async fn resolve_targets(
     kind: &Option<String>,
     glob: &Option<String>,
 ) -> NResult<(Vec<RacliTarget>, Vec<String>)> {
+    if let Target::Position {
+        path,
+        line,
+        character,
+    } = target
+    {
+        validate_position_file(&state.root, path, *line, *character)?;
+    }
     state.wait_ready(ctx).await?;
     let client = state.get_client().await?;
     let symbol_args = build_symbol_args(kind, glob)?;
@@ -171,7 +297,11 @@ pub(crate) async fn resolve_targets(
         .await
         .map_err(|_| timeout_error())?
         .map_err(map_symbol_resolution_error)?;
-    Ok((resolved.targets, resolved.errors))
+    let filtered = match target {
+        Target::Symbol(sym) => filter_qualified_targets(resolved.targets, sym)?,
+        Target::Position { .. } => resolved.targets,
+    };
+    Ok((filtered, resolved.errors))
 }
 
 fn empty_resolved_detail(symbol: Option<&str>, errors: &[String]) -> String {
@@ -191,20 +321,23 @@ fn empty_resolved_detail(symbol: Option<&str>, errors: &[String]) -> String {
     }
 }
 
-const KIND_GLOB_NOT_FOUND_HINT: &str = "kind/glob filter the resolved symbol definition, not returned references/callers/callees; omit or adjust them (the symbol exists with a different kind/glob)";
+const KIND_GLOB_NOT_FOUND_HINT: &str = "kind/glob filter the resolved symbol definition, not the returned result sites; omit or adjust them (the symbol exists with a different kind/glob)";
 const POSITION_NOT_FOUND_HINT: &str =
     "place the position on a symbol identifier (1-based line/character), or use a symbol target";
 
 fn not_found_error(symbol: Option<&str>, errors: &[String]) -> NavError {
     let message = empty_resolved_detail(symbol, errors);
-    if symbol.is_none() {
+    let Some(sym) = symbol else {
         return NavError::new(CODE_NOT_FOUND, message, POSITION_NOT_FOUND_HINT);
-    }
+    };
     if errors
         .iter()
         .any(|e| e.contains("passes --kind and --glob"))
     {
         return NavError::new(CODE_NOT_FOUND, message, KIND_GLOB_NOT_FOUND_HINT);
+    }
+    if sym.contains("::") {
+        return NavError::new(CODE_NOT_FOUND, message, QUALIFIED_NOT_FOUND_HINT);
     }
     NavError::not_found(message)
 }
@@ -486,7 +619,10 @@ pub async fn classify_location(state: &BackendState, path: &str, line: u64) -> &
 
 #[cfg(test)]
 mod tests {
-    use super::{check_resolved, map_symbol_resolution_error};
+    use super::{
+        check_resolved, display_name_of, filter_qualified_targets, map_symbol_resolution_error,
+        validate_position_in_source,
+    };
     use crate::core::{CODE_AMBIGUOUS, CODE_BACKEND_FAILED, CODE_INVALID_TARGET, CODE_NOT_FOUND};
     use racli::symbol::Target as RacliTarget;
 
@@ -506,6 +642,20 @@ mod tests {
             line,
             character: 0,
         }
+    }
+
+    fn mk_container_target(
+        name: &str,
+        kind: &str,
+        container: Option<&str>,
+        uri: &str,
+        line: u32,
+    ) -> RacliTarget {
+        let mut t = mk_target(name, kind, uri, line);
+        if let Some(sym) = &mut t.symbol {
+            sym.container_name = container.map(str::to_string);
+        }
+        t
     }
 
     #[test]
@@ -538,9 +688,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(filtered.code, CODE_NOT_FOUND);
-        assert!(filtered
-            .hint
-            .contains("not returned references/callers/callees"));
+        assert!(filtered.hint.contains("not the returned result sites"));
         assert!(filtered.hint.contains("omit or adjust them"));
         assert!(filtered.message.contains("passes --kind and --glob"));
 
@@ -551,6 +699,122 @@ mod tests {
             .hint
             .contains("place the position on a symbol identifier"));
         assert!(position.hint.contains("use a symbol target"));
+
+        let qualified = check_resolved(
+            Some("Widget::missing"),
+            &[],
+            &["no symbol named Widget::missing".into()],
+        )
+        .unwrap_err();
+        assert_eq!(qualified.code, CODE_NOT_FOUND);
+        assert!(qualified.hint.contains("definition's container"));
+        assert!(qualified.hint.contains("Type::member"));
+    }
+
+    #[test]
+    fn qualified_targets_require_matching_container() {
+        // (a) Widget::new selects only Widget::new among same-named constructors.
+        let targets = vec![
+            mk_container_target("new", "CONSTRUCTOR", Some("Gadget"), "file:///x/a.rs", 1),
+            mk_container_target("new", "CONSTRUCTOR", Some("Widget"), "file:///x/b.rs", 2),
+        ];
+        let kept = filter_qualified_targets(targets, "Widget::new").unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            display_name_of(kept[0].symbol.as_ref().unwrap()),
+            "Widget::new"
+        );
+
+        // (b) Widget::total rejects Gadget::total and reports the candidate.
+        let targets = vec![mk_container_target(
+            "total",
+            "STRUCT",
+            Some("Gadget"),
+            "file:///x/v.rs",
+            9,
+        )];
+        let err = filter_qualified_targets(targets, "Widget::total")
+            .err()
+            .expect("expected qualified container error");
+        assert_eq!(err.code, CODE_NOT_FOUND);
+        assert!(err.message.contains("Widget::total"), "{}", err.message);
+        assert!(
+            err.message.contains("Gadget::total [STRUCT]"),
+            "{}",
+            err.message
+        );
+        assert!(err.hint.contains("container"), "{}", err.hint);
+        assert!(err.hint.contains("Type::member"), "{}", err.hint);
+
+        // (c) Container-less free function is rejected for a qualified target.
+        let targets = vec![mk_container_target(
+            "measure_of",
+            "FUNCTION",
+            None,
+            "file:///x/f.rs",
+            3,
+        )];
+        let err = filter_qualified_targets(targets, "Widget::measure_of")
+            .err()
+            .expect("expected qualified container error");
+        assert_eq!(err.code, CODE_NOT_FOUND);
+        assert!(
+            err.message.contains("measure_of [FUNCTION]"),
+            "{}",
+            err.message
+        );
+
+        // (d) A full path uses the last qualifier segment.
+        let targets = vec![
+            mk_container_target("new", "CONSTRUCTOR", Some("Other"), "file:///x/a.rs", 1),
+            mk_container_target("new", "CONSTRUCTOR", Some("Widget"), "file:///x/b.rs", 2),
+        ];
+        let kept = filter_qualified_targets(targets, "a::b::Widget::new").unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            display_name_of(kept[0].symbol.as_ref().unwrap()),
+            "Widget::new"
+        );
+
+        // (e) Unqualified names are unchanged.
+        let targets = vec![
+            mk_container_target("new", "CONSTRUCTOR", Some("Gadget"), "file:///x/a.rs", 1),
+            mk_container_target("new", "CONSTRUCTOR", Some("Widget"), "file:///x/b.rs", 2),
+        ];
+        let kept = filter_qualified_targets(targets, "new").unwrap();
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn position_validation_checks_line_and_utf16_character() {
+        let src = "fn main() {}\nlet x = 1;";
+        assert!(validate_position_in_source(src, 1, 1).is_ok());
+        assert!(validate_position_in_source(src, 1, 13).is_ok());
+        let line_err = validate_position_in_source(src, 3, 1).unwrap_err();
+        assert_eq!(line_err.code, CODE_INVALID_TARGET);
+        assert!(line_err.message.starts_with("position is out of range:"));
+        assert!(line_err.hint.contains("1-based line/character"));
+        let char_err = validate_position_in_source(src, 1, 14).unwrap_err();
+        assert_eq!(char_err.code, CODE_INVALID_TARGET);
+        assert!(char_err.message.starts_with("position is out of range:"));
+        // Emoji is 2 UTF-16 code units: "a😀b" has length 4, so character 5 is allowed.
+        assert!(validate_position_in_source("a😀b", 1, 5).is_ok());
+        let emoji_err = validate_position_in_source("a😀b", 1, 6).unwrap_err();
+        assert_eq!(emoji_err.code, CODE_INVALID_TARGET);
+        assert!(emoji_err.message.contains("4 UTF-16"));
+    }
+
+    #[test]
+    fn position_validation_handles_empty_file() {
+        assert!(validate_position_in_source("", 1, 1).is_ok());
+        assert_eq!(
+            validate_position_in_source("", 1, 2).unwrap_err().code,
+            CODE_INVALID_TARGET
+        );
+        assert_eq!(
+            validate_position_in_source("", 2, 1).unwrap_err().code,
+            CODE_INVALID_TARGET
+        );
     }
 
     #[test]

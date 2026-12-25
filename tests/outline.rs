@@ -388,3 +388,16 @@ fn outline_kind_and_pattern_filters() {
         bad
     );
 }
+
+#[test]
+fn outline_directory_path_returns_invalid_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = render_outline_at(dir.path(), ".", &OutlineOptions::default()).unwrap_err();
+    assert_eq!(err.code, navrust::core::CODE_INVALID_ARGS);
+    assert!(
+        err.message.contains("outline target is a directory"),
+        "{}",
+        err.message
+    );
+    assert!(err.hint.contains("Rust source file"), "{}", err.hint);
+}

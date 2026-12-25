@@ -565,6 +565,11 @@ pub fn render_outline_at_with_globs(
             root.join(p)
         }
     };
+    if resolved.is_dir() {
+        let mut err = NavError::invalid_args(format!("outline target is a directory: {path}"));
+        err.hint = "pass a Rust source file path (e.g. src/lib.rs)".to_string();
+        return Err(err);
+    }
     let source = std::fs::read_to_string(&resolved).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             NavError::not_found(format!("outline target file not found: {path}"))

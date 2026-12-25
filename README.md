@@ -38,7 +38,7 @@ cargo build --release --locked
 cargo install --path . --locked
 ```
 
-This installs `navrust` (version from `Cargo.toml`, currently `0.1.2`). `navrust --help` prints the
+This installs `navrust` (version from `Cargo.toml`, currently `0.1.3`). `navrust --help` prints the
 usage summary and exits 0.
 
 ## Quick start
@@ -225,7 +225,7 @@ Every request must carry `params._meta` with:
 Missing or malformed required fields return JSON-RPC `-32602`. An unsupported version returns
 `-32022` (`UnsupportedProtocolVersionError`) with `error.data = {"supported": ["2026-07-28"],
 "requested": "<client value>"}`. Every result includes `_meta["io.modelcontextprotocol/serverInfo"]
-= {"name": "navrust", "version": "0.1.2"}`.
+= {"name": "navrust", "version": "0.1.3"}`.
 
 - **`server/discover`** returns `resultType: "complete"`, `supportedVersions: ["2026-07-28"]`,
   `capabilities: {"tools": {"listChanged": false}}`, `_meta.serverInfo`, `instructions` (from
@@ -261,8 +261,11 @@ are disjoint and in backend order. Old v1 cursors are rejected as `INVALID_CURSO
 Targets are `{"symbol":"Widget::render"}` XOR
 `{"path":"crates/demo/src/lib.rs","line":42,"character":5}` (1-based API). For a symbol target, more
 than one distinct definition yields `AMBIGUOUS` (up to 10 candidates `name [kind] path:line`, hint
-to add `kind`/`glob` or use a position); zero yields `NOT_FOUND`. Position targets skip that check
-and `symbol_search` is exempt. `kind`/`glob` may sit beside `target` or inside it (top-level wins);
+to add `kind`/`glob` or use a position); zero yields `NOT_FOUND`. Qualified symbol names
+(`Type::member` or `a::b::Type::member`) require the resolved definition's immediate container to
+match the qualifier's last segment; otherwise `NOT_FOUND` lists the rejected candidates. Position
+targets skip that check and `symbol_search` is exempt. `kind`/`glob` may sit beside `target` or
+inside it (top-level wins);
 for position targets they are accepted but do not filter. On semantic tools (`definition`,
 `references`, `symbol_source`, `callers`, `callees`, `implementations`, `impact`), `kind`/`glob`
 filter the **resolved symbol definition** (name resolution only), not the returned
@@ -272,7 +275,7 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
 `ENUM`, `ENUM_MEMBER`, ...), with aliases such as `trait` → `INTERFACE`, `const` → `CONSTANT`.
 
 1. **`outline(path, depth?, imports?, tests?, visibility?, kind?, pattern?, max_chars?, cursor?)`**
-   — ast-grep-outline in-process:
+   — ast-grep-outline in-process (a directory path returns `INVALID_ARGS`; pass a Rust source file):
    - `depth` `1|2|3`, default `2`: `1` = top-level types/modules plus grouped summaries (impls
      grouped by self type with member counts, e.g. `L10-20 struct Widget · impl Widget: 3 methods`;
      remaining categories summarized with counts/ranges; imports summarized only); `2` = plus member
@@ -291,9 +294,17 @@ offset/line) return `INVALID_TARGET` with a clean message and hint. `kind` match
      kept. Output kind names are friendly names (`mod`, `trait`, `impl`, `type`, `const`, `static`,
      `field`, `enumMember`, ...), mapped from `ast_grep_outline::model::SymbolType`. Ranges are
      always `L<start>-<end>`.
-2. **`symbol_search(query, scope?, max_chars?, cursor?)`** — workspace symbol search; `scope`
-   `"workspace"` (default) or `"workspace-and-dependencies"`. One line per symbol: `name [KIND]
-   path:line:col`; duplicates removed.
+2. **`symbol_search(query, kind?, scope?, max_chars?, cursor?)`** — workspace symbol search across
+   all symbol kinds (`searchKind=allSymbols`); `scope` is `"workspace"` (default) or
+   `"workspace-and-dependencies"`. Exact-name matches rank first (case-sensitive exact, then
+   case-insensitive exact, then case-insensitive prefix), preserving rust-analyzer order within each
+   tier. Qualified queries `Type::member` / `a::b::Type::member` search the leaf name and keep only
+   results whose `container_name` last segment matches the qualifier's last segment; unqualified
+   queries do not filter by container. Optional `kind` is a comma-separated case-insensitive result
+   filter (`function`/`fn`, `method`, `struct`, `enum`, `enum_member`/`variant`,
+   `trait`/`interface`, `const`/`constant`, `static`/`variable`, `module`/`mod`, `type` (matches
+   `TYPE_ALIAS`/`TYPE_PARAMETER`), `type_parameter`, `field`, ...). One line per symbol:
+   `name [KIND] path:line:col`; duplicates removed and cursor-paginated.
 3. **`definition(target, hover=true, source=false, kind?, glob?, max_chars?, cursor?)`** — resolved
    definitions (`find_definition`). Symbol targets resolve through re-exports to the underlying
    definition; the re-export site is not reported separately. `hover` extracts signature text from
@@ -486,7 +497,7 @@ cargo test --locked
 cargo install --path . --locked
 ```
 
-`cargo test --locked` currently runs **137 tests**: 45 library unit, 5 main-binary unit, 87
+`cargo test --locked` currently runs **146 tests**: 53 library unit, 5 main-binary unit, 88
 integration and 0 doc tests. Install `protoc` before building (see [Requirements](#requirements)).
 
 ## Limitations and non-goals
@@ -498,6 +509,15 @@ integration and 0 doc tests. Install `protoc` before building (see [Requirements
 - Classification limitation: `#[cfg(test)]` detection uses the tree-sitter AST (so strings/comments
   are ignored), but combined predicates like `#[cfg(all(test, feature = "x"))]` or inline test
   functions without `#[cfg(test)]` are not detected.
+- `implementations` does not report impls of local types declared inside function bodies
+  (rust-analyzer limitation).
+- `outline` `total` depends on `depth`: depth `1` folds impls into summaries such as `impl Widget:
+  146 methods`, while depth `2` lists impl blocks and members; matching containers keep all their
+  members.
+- `symbol_search` searches all symbol kinds with exact-name-first ranking; optional `kind` filters
+  the returned results.
+- Qualified symbol names require the resolved definition's immediate container to match the
+  qualifier's last segment; a mismatch returns `NOT_FOUND` listing the rejected candidates.
 - MCP support is intentionally limited to protocol `2026-07-28`; there is no legacy
   `initialize`/`ping` compatibility layer.
 

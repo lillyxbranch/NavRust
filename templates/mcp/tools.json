@@ -63,11 +63,15 @@
       "name": "outline"
     },
     {
-      "description": "Search workspace symbols by name (racli search, types by default). Read-only, shaped text with total/showing/truncated/cursor header; duplicate results are deduplicated.",
+      "description": "Search workspace symbols by name across all symbol kinds (racli search with searchKind=allSymbols). Exact-name matches rank first (case-sensitive exact, then case-insensitive exact, then case-insensitive prefix), preserving rust-analyzer order within each tier. Qualified queries like Type::member or a::b::Type::member search the leaf name and keep only results whose container's last segment matches the qualifier. Optional kind filters returned results. Read-only, shaped text with total/showing/truncated/cursor header; duplicate results are deduplicated.",
       "inputSchema": {
         "properties": {
           "cursor": {
             "description": "Opaque cursor from a previous truncated response",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Optional comma-separated kind filter applied to returned results (case-insensitive): function/fn, method, struct, enum, enum_member/variant, trait/interface, const/constant, static/variable, module/mod, type, type_parameter, field, class, namespace, object, constructor, property, macro",
             "type": "string"
           },
           "max_chars": {
@@ -75,7 +79,7 @@
             "type": "integer"
           },
           "query": {
-            "description": "Workspace symbol query",
+            "description": "Workspace symbol query (name or qualified Type::member / a::b::Type::member)",
             "type": "string"
           },
           "scope": {
